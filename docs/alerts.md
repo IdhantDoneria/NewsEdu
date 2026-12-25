@@ -41,7 +41,7 @@ To tune: edit the vocabulary or `PARAMS` in `detect.mjs`, run `node --test tests
 
 **Self-repair.** The store may evict data. Each browser keeps the master copy of its own subscription and registers it again a few times a day (`reconcilePush`), so a lost record, or even a lost site key, is restored on the reader's next visit without a new permission prompt.
 
-**Check it.** `GET /api/alerts/tick` returns the last run (`subscriptions`, `sent`, `failed`, counts only). `/alerts` on the site has "Send a test alert". Telemetry event: `dispatch`.
+**Check it.** `GET /api/alerts/tick` returns the last run (`subscriptions`, `sent`, `failed`, counts only) and `lastScheduled`, when Vercel's scheduler last called. `/alerts` on the site has "Send a test alert". Telemetry event: `dispatch`.
 
 **Turn it off.** Set `ALERTS_PUSH=0` in the environment and redeploy, or remove `schedules` from `vercel.json`.
 

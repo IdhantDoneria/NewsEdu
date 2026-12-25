@@ -13,9 +13,10 @@ export const maxDuration = 60;
  * Public on purpose: it takes no input, returns counts only, and runs at most
  * once per MIN_RUN_GAP_MS no matter how often it is called.
  */
-export async function GET() {
+export async function GET(request) {
   try {
-    const summary = await runDispatch();
+    const scheduled = (request.headers.get('user-agent') || '').startsWith('vercel-cron/');
+    const summary = await runDispatch({ scheduled });
     if (!summary.skipped) recordEvent('dispatch', summary);
     return NextResponse.json(summary, { headers: { 'Cache-Control': 'no-store' } });
   } catch (e) {
