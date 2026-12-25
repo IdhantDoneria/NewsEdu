@@ -91,13 +91,20 @@ export default function AlertsProvider({ children }) {
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onVisible);
 
+    let reconciled = false;
     controller.current = startAlertsController({
       onToast: (alert) => setToast(alert),
-      onFeed: ({ status }) => setFeedStatus(status),
+      onFeed: ({ status, push }) => {
+        setFeedStatus(status);
+        // The feed carries the push key, so this is the first moment push can be put right.
+        if (push?.available && !reconciled) {
+          reconciled = true;
+          reconcilePush();
+        }
+      },
       onFresh: () => setRingKey((k) => k + 1),
     });
 
-    const idle = window.setTimeout(() => reconcilePush(), 6000);
     const activity = () => {
       lastActivity.current = Date.now();
     };
@@ -107,7 +114,6 @@ export default function AlertsProvider({ children }) {
 
     return () => {
       controller.current?.stop();
-      window.clearTimeout(idle);
       window.removeEventListener(ALERTS_EVENT, onChange);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
