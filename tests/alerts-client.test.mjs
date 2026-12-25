@@ -73,7 +73,7 @@ test('migrateState: junk becomes an empty state, doc-shaped state is kept and cl
   assert.deepEqual(Object.keys(m.seen), ['a']); // junk value and >14-day entry pruned
   assert.deepEqual(m.inbox.map((a) => a.id), ['a']); // invalid and >72 h dropped
   assert.equal(m.inbox[0].readAt, NOW);
-  assert.deepEqual(m.push, { endpoint: 'https://push.example/abc', auth: 'k' });
+  assert.deepEqual(m.push, { endpoint: 'https://push.example/abc', auth: 'k', key: '', syncedAt: 0 });
   assert.equal(migrateState({ push: { endpoint: 'http://x', auth: 'k' } }, NOW).push, null);
 });
 
@@ -416,4 +416,21 @@ test('panelOrder puts unread first, then the more serious tier, then the newer s
     mk('new-breaking', 'breaking', 80),
   ]).map((a) => a.id);
   assert.deepEqual(out, ['new-breaking', 'old-breaking', 'new-notable', 'old-read-critical']);
+});
+
+import { pushPrefs as _pushPrefs, subscribedWithKey as _withKey, migrateState as _migrate, urlBase64ToUint8Array as _b64 } from '../lib/alerts/client-logic.mjs';
+test('pushPrefs carries interests only when no topics are chosen', () => {
+  assert.deepEqual(_pushPrefs({ mode: 'balanced', topics: [] }, ['india', 'china']).topics, ['india', 'china']);
+  assert.deepEqual(_pushPrefs({ mode: 'balanced', topics: ['africa'] }, ['india']).topics, ['africa']);
+});
+test('subscribedWithKey spots a subscription made with an old site key', () => {
+  const key = 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4';
+  assert.equal(_withKey(_b64(key).buffer, key), true);
+  assert.equal(_withKey(_b64(key.replace('BCV', 'BCW')).buffer, key), false);
+  assert.equal(_withKey(null, key), true); // some browsers do not expose it
+});
+test('stored push state keeps its key and sync time, and older state still loads', () => {
+  const push = { endpoint: 'https://fcm.googleapis.com/x', auth: 'a', key: 'k', syncedAt: 5 };
+  assert.deepEqual(_migrate({ push }).push, push);
+  assert.deepEqual(_migrate({ push: { endpoint: push.endpoint, auth: 'a' } }).push, { ...push, key: '', syncedAt: 0 });
 });

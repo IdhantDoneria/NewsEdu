@@ -28,8 +28,8 @@ function Empty({ trends }) {
       </p>
       {!trends.durable && (
         <p>
-          This server has no durable storage configured, so history lives in memory only and restarts erase it. To keep
-          30 days of history, connect Upstash Redis or Vercel KV (see <code>docs/storage.md</code>).
+          This server has no shared store, so history lives in memory only and restarts erase it (see{' '}
+          <code>docs/storage.md</code>).
         </p>
       )}
     </section>
@@ -64,7 +64,7 @@ export default async function Page({ searchParams }) {
 
       <p className="meta trends-status">
         {trends.snapshots} hourly snapshot{trends.snapshots === 1 ? '' : 's'} over {trends.daysWithData} day
-        {trends.daysWithData === 1 ? '' : 's'} · {trends.durable ? 'durable history (KV)' : 'in-memory history only'}
+        {trends.daysWithData === 1 ? '' : 's'} · {trends.durable ? 'up to 30 days kept' : 'in-memory history only'}
       </p>
 
       {empty ? (
@@ -144,8 +144,7 @@ export default async function Page({ searchParams }) {
 
       {!empty && !trends.durable && (
         <p className="meta trends-note">
-          History is held in server memory and resets on restart. Connect Upstash Redis or Vercel KV to keep 30 days (see{' '}
-          <code>docs/storage.md</code>).
+          History is held in server memory and resets on restart (see <code>docs/storage.md</code>).
         </p>
       )}
     </PageChrome>

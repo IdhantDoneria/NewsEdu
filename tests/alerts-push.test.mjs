@@ -1,12 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import {
   validEndpoint,
   validP256dh,
   validAuth,
   parseSubscription,
-  pushConfig,
   pushAvailable,
   pushVapidPublic,
   pushSubscribe,
@@ -15,9 +13,13 @@ import {
   pushTest,
   pushStatus,
   resetPushCache,
+  runDispatch,
+  subscriptionId,
+  MIN_RUN_GAP_MS,
 } from '../lib/alerts/push-server.mjs';
-import { encryptPayload, decryptPayload, vapidHeaders, sendPush, generateVapidKeys, b64urlDecode, b64urlEncode, MAX_PLAINTEXT } from '../supabase/functions/dispatch/webpush.mjs';
-import { selectAlerts, renotifyDue, planForSubscription, planDispatch, payloadFor, capJobs, batches, nextHealth, PLAN } from '../supabase/functions/dispatch/plan.mjs';
+import { encryptPayload, decryptPayload, vapidHeaders, sendPush, generateVapidKeys, b64urlDecode, b64urlEncode, MAX_PLAINTEXT } from '../lib/alerts/webpush.mjs';
+import { selectAlerts, renotifyDue, planForSubscription, planDispatch, payloadFor, capJobs, batches, nextHealth, PLAN } from '../lib/alerts/plan.mjs';
+import { setTestRuntimeCache, kvGet } from '../lib/store/kv.mjs';
 import { normalizePrefs, DEFAULT_PREFS, tierFor } from '../lib/alerts/match.mjs';
 
 const HOUR = 3_600_000;
@@ -27,8 +29,6 @@ const NOW = Date.UTC(2026, 11, 25, 12, 0);
 const P256 = 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4';
 const AUTH = 'BTBZMqHH6r4Tts7J_aSIgg';
 const FCM = 'https://fcm.googleapis.com/fcm/send/dq3A9-xyz:APA91bH';
-const ENV = { ALERTS_SUPABASE_URL: 'https://abcdefgh.supabase.co/', ALERTS_SUPABASE_KEY: 'sb_publishable_test' };
-
 /* ---------------------------------- input validation ---------------------------------- */
 
 test('endpoints must be https and on the allow-list of real push services', () => {
@@ -89,128 +89,6 @@ test('parseSubscription accepts a browser PushSubscription JSON and nothing weak
 });
 
 /* ------------------------------------ config & dormancy ------------------------------------ */
-
-test('push is dormant without configuration and every call says so', async () => {
-  assert.equal(pushConfig({}), null);
-  assert.equal(pushAvailable({}), false);
-  assert.equal(pushConfig({ ALERTS_SUPABASE_URL: 'https://x.supabase.co' }), null, 'key missing');
-  assert.equal(pushConfig({ ALERTS_SUPABASE_KEY: 'k' }), null, 'url missing');
-  assert.equal(pushConfig({ ALERTS_SUPABASE_URL: 'http://evil.example.com', ALERTS_SUPABASE_KEY: 'k' }), null, 'plain http refused');
-  assert.equal(pushConfig({ ALERTS_SUPABASE_URL: 'not a url', ALERTS_SUPABASE_KEY: 'k' }), null);
-  assert.equal(pushConfig({ ALERTS_SUPABASE_URL: 'http://localhost:54321', ALERTS_SUPABASE_KEY: 'k' }).url, 'http://localhost:54321');
-  assert.deepEqual(pushConfig(ENV), { url: 'https://abcdefgh.supabase.co', key: 'sb_publishable_test' });
-
-  let called = false;
-  const fetchImpl = async () => {
-    called = true;
-    throw new Error('must not be called');
-  };
-  const opts = { env: {}, fetchImpl };
-  const dormant = { ok: false, status: 503, error: 'push-not-configured' };
-  assert.deepEqual(await pushVapidPublic(opts), dormant);
-  assert.deepEqual(await pushSubscribe({ subscription: { endpoint: FCM, keys: { p256dh: P256, auth: AUTH } } }, opts), dormant);
-  assert.deepEqual(await pushUpdatePrefs({ endpoint: FCM, auth: AUTH, prefs: {} }, opts), dormant);
-  assert.deepEqual(await pushUnsubscribe({ endpoint: FCM, auth: AUTH }, opts), dormant);
-  assert.deepEqual(await pushTest({ endpoint: FCM, auth: AUTH }, opts), dormant);
-  assert.deepEqual(await pushStatus(opts), { available: false });
-  assert.equal(called, false);
-});
-
-/** A fake PostgREST / Edge Function endpoint that records what it was sent. */
-function backend(handler) {
-  const calls = [];
-  const fetchImpl = async (url, init) => {
-    const body = init?.body ? JSON.parse(init.body) : null;
-    calls.push({ url, headers: init.headers, body, method: init.method });
-    const { status = 200, json } = await handler(new URL(url).pathname, body, init);
-    return { ok: status >= 200 && status < 300, status, json: async () => json };
-  };
-  return { fetchImpl, calls };
-}
-
-test('subscribe sends validated, normalised data to the RPC and never the raw prefs', async () => {
-  resetPushCache();
-  const b = backend(() => ({ json: { ok: true } }));
-  const r = await pushSubscribe(
-    { subscription: { endpoint: FCM, keys: { p256dh: P256, auth: AUTH } }, prefs: { mode: 'loud', topics: ['china', 'BAD!'], dailyCap: 99, evil: 1 }, ua: 'x'.repeat(500) },
-    { env: ENV, fetchImpl: b.fetchImpl }
-  );
-  assert.deepEqual(r, { ok: true, status: 200 });
-  const c = b.calls[0];
-  assert.equal(c.url, 'https://abcdefgh.supabase.co/rest/v1/rpc/alerts_subscribe');
-  assert.equal(c.headers.apikey, 'sb_publishable_test');
-  assert.equal(c.headers.Authorization, undefined, 'sb_publishable keys are not JWTs');
-  assert.deepEqual(c.body.p_prefs, normalizePrefs({ mode: 'loud', topics: ['china'], dailyCap: 99 }));
-  assert.equal(c.body.p_prefs.dailyCap, 8);
-  assert.equal(c.body.p_ua.length, 200);
-  assert.equal('evil' in c.body.p_prefs, false);
-
-  const jwt = backend(() => ({ json: { ok: true } }));
-  await pushUnsubscribe({ endpoint: FCM, auth: AUTH }, { env: { ...ENV, ALERTS_SUPABASE_KEY: 'eyJhbGciOi.payload.sig' }, fetchImpl: jwt.fetchImpl });
-  assert.equal(jwt.calls[0].headers.Authorization, 'Bearer eyJhbGciOi.payload.sig');
-});
-
-test('invalid input is rejected before any network call', async () => {
-  const b = backend(() => ({ json: { ok: true } }));
-  const o = { env: ENV, fetchImpl: b.fetchImpl };
-  assert.equal((await pushSubscribe({ subscription: { endpoint: 'https://evil.test/x', keys: { p256dh: P256, auth: AUTH } } }, o)).status, 400);
-  assert.equal((await pushSubscribe({ subscription: null }, o)).error, 'invalid-subscription');
-  assert.equal((await pushUpdatePrefs({ endpoint: FCM, auth: 'x', prefs: {} }, o)).status, 400);
-  assert.equal((await pushUnsubscribe({ endpoint: 'nope', auth: AUTH }, o)).status, 400);
-  assert.equal((await pushTest({ endpoint: FCM }, o)).status, 400);
-  assert.equal(b.calls.length, 0);
-});
-
-test('backend answers map to clean statuses', async () => {
-  const sub = { subscription: { endpoint: FCM, keys: { p256dh: P256, auth: AUTH } } };
-  const run = async (json, status = 200) => pushSubscribe(sub, { env: ENV, fetchImpl: backend(() => ({ status, json })).fetchImpl });
-  assert.deepEqual(await run({ ok: false, error: 'capacity' }), { ok: false, status: 503, error: 'push-at-capacity' });
-  assert.deepEqual(await run({ ok: false, error: 'forbidden' }), { ok: false, status: 403, error: 'forbidden' });
-  assert.deepEqual(await run({ ok: false, error: 'invalid-endpoint' }), { ok: false, status: 400, error: 'invalid-subscription' });
-  assert.equal((await run({ message: 'boom' }, 500)).status, 502);
-  assert.equal((await run({ message: 'bad' }, 400)).error, 'push-backend-error');
-  assert.equal((await run(null, 200)).ok, false);
-
-  const throwing = async () => {
-    throw new Error('network down');
-  };
-  assert.deepEqual(await pushSubscribe(sub, { env: ENV, fetchImpl: throwing }), { ok: false, status: 502, error: 'push-backend-unreachable' });
-  const upd = backend(() => ({ json: { ok: false, error: 'not-found' } }));
-  assert.equal((await pushUpdatePrefs({ endpoint: FCM, auth: AUTH, prefs: {} }, { env: ENV, fetchImpl: upd.fetchImpl })).status, 404);
-  const un = backend(() => ({ json: { ok: true, removed: 1 } }));
-  assert.deepEqual(await pushUnsubscribe({ endpoint: FCM, auth: AUTH }, { env: ENV, fetchImpl: un.fetchImpl }), { ok: true, status: 200, removed: 1 });
-});
-
-test('public key: fetched once, cached, validated; the feed only advertises push when it is ready', async () => {
-  resetPushCache();
-  const b = backend(() => ({ json: P256 }));
-  const o = { env: ENV, fetchImpl: b.fetchImpl };
-  assert.deepEqual(await pushVapidPublic(o), { ok: true, status: 200, publicKey: P256 });
-  await pushVapidPublic(o);
-  assert.equal(b.calls.length, 1);
-  assert.deepEqual(await pushStatus(o), { available: true, publicKey: P256 });
-
-  resetPushCache();
-  const notReady = backend(() => ({ json: null }));
-  assert.deepEqual(await pushVapidPublic({ env: ENV, fetchImpl: notReady.fetchImpl }), { ok: false, status: 503, error: 'push-not-ready' });
-  assert.deepEqual(await pushStatus({ env: ENV, fetchImpl: notReady.fetchImpl }), { available: false });
-  const junk = backend(() => ({ json: 'not-a-key' }));
-  assert.equal((await pushVapidPublic({ env: ENV, fetchImpl: junk.fetchImpl })).ok, false);
-  resetPushCache();
-});
-
-test('test sends go to the dispatch function with the subscription auth as proof', async () => {
-  const b = backend(() => ({ json: { ok: true, status: 201 } }));
-  assert.deepEqual(await pushTest({ endpoint: FCM, auth: AUTH }, { env: ENV, fetchImpl: b.fetchImpl }), { ok: true, status: 200 });
-  assert.equal(b.calls[0].url, 'https://abcdefgh.supabase.co/functions/v1/dispatch');
-  assert.deepEqual(b.calls[0].body, { action: 'test', endpoint: FCM, auth: AUTH });
-  const limited = backend(() => ({ status: 429, json: { ok: false, error: 'rate-limited' } }));
-  assert.equal((await pushTest({ endpoint: FCM, auth: AUTH }, { env: ENV, fetchImpl: limited.fetchImpl })).status, 429);
-  const forbidden = backend(() => ({ status: 403, json: { ok: false, error: 'forbidden' } }));
-  assert.equal((await pushTest({ endpoint: FCM, auth: AUTH }, { env: ENV, fetchImpl: forbidden.fetchImpl })).status, 403);
-  const failed = backend(() => ({ status: 502, json: { ok: false, status: 400 } }));
-  assert.equal((await pushTest({ endpoint: FCM, auth: AUTH }, { env: ENV, fetchImpl: failed.fetchImpl })).error, 'push-send-failed');
-});
 
 /* --------------------------------- Web Push crypto (RFC 8291/8292) --------------------------------- */
 
@@ -437,52 +315,172 @@ test('the notification payload follows the service worker contract', () => {
   assert.equal(payloadFor(alert('c4'), NOW, { test: true }).test, true);
 });
 
-/* ---------------------------------------- deployment files ---------------------------------------- */
-
-test('the dispatcher’s match.mjs is a byte-identical copy of lib/alerts/match.mjs', () => {
-  const a = fs.readFileSync(new URL('../lib/alerts/match.mjs', import.meta.url));
-  const b = fs.readFileSync(new URL('../supabase/functions/dispatch/match.mjs', import.meta.url));
-  assert.ok(a.equals(b), 'run: cp lib/alerts/match.mjs supabase/functions/dispatch/match.mjs');
-});
-
-test('the migration locks the private schema down and exposes only the four RPCs', () => {
-  const sql = fs.readFileSync(new URL('../supabase/migrations/0001_meridian_alerts.sql', import.meta.url), 'utf8');
-  for (const t of ['subscriptions', 'alerts', 'deliveries', 'config', 'dispatch_state']) {
-    assert.match(sql, new RegExp(`create table if not exists meridian\\.${t}\\b`), `table ${t}`);
-    assert.match(sql, new RegExp(`alter table meridian\\.${t}\\s+enable row level security`), `RLS on ${t}`);
-  }
-  assert.doesNotMatch(sql, /create policy/i, 'no policies: nothing is reachable through the Data API');
-  assert.match(sql, /revoke all on schema meridian from public, anon, authenticated/);
-  assert.match(sql, /revoke all on all tables\s+in schema meridian from public, anon, authenticated/);
-  for (const f of ['alerts_vapid_public', 'alerts_subscribe', 'alerts_update_prefs', 'alerts_unsubscribe']) {
-    const m = new RegExp(`create or replace function public\\.${f}\\([^)]*\\)[\\s\\S]*?\\$\\$;`).exec(sql);
-    assert.ok(m, `function ${f}`);
-    assert.match(m[0], /security definer/);
-    assert.match(m[0], /set search_path = ''/);
-    assert.match(sql, new RegExp(`grant execute on function public\\.${f}\\([^)]*\\)\\s+to anon`));
-    assert.match(sql, new RegExp(`revoke all on function public\\.${f}\\([^)]*\\)\\s+from public`));
-  }
-  // every definer function pins search_path
-  for (const m of sql.matchAll(/create or replace function ([\w.]+)\(([\s\S]*?)\$\$;/g)) assert.match(m[0], /set search_path = ''/, `${m[1]} pins search_path`);
-  // the public surface exposes nothing else
-  assert.deepEqual([...sql.matchAll(/create or replace function (public\.\w+)/g)].map((m) => m[1]).sort(), ['public.alerts_subscribe', 'public.alerts_unsubscribe', 'public.alerts_update_prefs', 'public.alerts_vapid_public']);
-  assert.match(sql, /20000/);
-  assert.match(sql, /\*\/2 \* \* \* \*/);
-  assert.match(sql, /create extension if not exists pg_cron/);
-  assert.match(sql, /create extension if not exists pg_net/);
-  assert.match(sql, /on conflict \(key\) do nothing/);
-  // the endpoint allow-list in SQL covers the same services as the app
-  for (const host of ['fcm.googleapis.com', 'push.services.mozilla.com', 'notify.windows.com', 'web.push.apple.com']) assert.ok(sql.includes(host.replace(/\./g, '\\.')), host);
-});
-
-test('the Edge Function is wired to the pure plan and the crypto module', () => {
-  const ts = fs.readFileSync(new URL('../supabase/functions/dispatch/index.ts', import.meta.url), 'utf8');
-  for (const needle of ['x-dispatch-key', "action === 'test'", 'SUPABASE_DB_URL', 'planDispatch', 'sendPush', 'generateVapidKeys', 'dispatch_state', 'locked_until', 'feed_url', 'BATCH_SIZE = 10', 'SEND_TIMEOUT_MS = 8000']) assert.ok(ts.includes(needle), needle);
-  const cfg = fs.readFileSync(new URL('../supabase/config.toml', import.meta.url), 'utf8');
-  assert.match(cfg, /\[functions\.dispatch\][\s\S]*verify_jwt = false/);
-});
-
 test('default prefs and tiers line up with what the dispatcher assumes', () => {
   assert.equal(DEFAULT_PREFS.dailyCap, 4);
   assert.equal(tierFor(PLAN.renotifyScoreRise + 55), 'breaking');
 });
+
+/* ---------------------------------- the store-backed service ---------------------------------- */
+
+/** A stand-in for Vercel's Runtime Cache. */
+function fakeCache() {
+  const map = new Map();
+  return {
+    map,
+    writes: 0,
+    async get(k) {
+      return map.has(k) ? structuredClone(map.get(k)) : null;
+    },
+    async set(k, v) {
+      this.writes++;
+      map.set(k, structuredClone(v));
+    },
+    async delete(k) {
+      map.delete(k);
+    },
+  };
+}
+
+const SUB = (n = 0) => ({ endpoint: `${FCM}-${n}`, keys: { p256dh: P256, auth: AUTH } });
+const OPEN = { mode: 'more', quiet: { on: false } };
+const FEED = (now, list = [{}]) => async () => ({
+  alerts: list.map((a, i) => ({ id: `c${i}`, tier: 'breaking', score: 80, title: `Story ${i}`, why: 'Because', topics: [], firstSeenAt: now - 10 * MIN, url: `/story/c${i}`, ...a })),
+});
+const okSend = (log) => async (m) => {
+  log.push(m);
+  return { ok: true, status: 201, gone: false };
+};
+
+async function withStore(fn) {
+  const cache = fakeCache();
+  setTestRuntimeCache(cache);
+  resetPushCache();
+  try {
+    await fn(cache);
+  } finally {
+    setTestRuntimeCache(null);
+    resetPushCache();
+  }
+}
+
+test('without a shared store (local dev) push is off and every call says so', async () => {
+  assert.equal(pushAvailable(), false);
+  assert.deepEqual(await pushStatus(), { available: false });
+  for (const r of [await pushSubscribe({ subscription: SUB() }), await pushTest({ endpoint: FCM, auth: AUTH }), await pushVapidPublic()]) {
+    assert.equal(r.status, 503);
+    assert.equal(r.error, 'push-not-configured');
+  }
+});
+
+test('the site key is minted once, shared, and restored from memory if the store loses it', () =>
+  withStore(async (cache) => {
+    const a = await pushVapidPublic();
+    assert.equal(a.ok, true);
+    assert.equal(validP256dh(a.publicKey), true);
+    resetPushCache(); // another instance
+    assert.equal((await pushVapidPublic()).publicKey, a.publicKey);
+    assert.deepEqual(await pushStatus(), { available: true, publicKey: a.publicKey });
+    cache.map.clear(); // evicted while this instance still holds it
+    const realNow = Date.now;
+    Date.now = () => realNow() + 11 * MIN;
+    try {
+      assert.equal((await pushVapidPublic()).publicKey, a.publicKey);
+    } finally {
+      Date.now = realNow;
+    }
+    assert.equal((await kvGet('push:vapid')).publicKey, a.publicKey);
+  }));
+
+test('a slow read that looks like a miss never replaces the site key', () =>
+  withStore(async (cache) => {
+    const { publicKey } = await pushVapidPublic();
+    resetPushCache();
+    const get = cache.get;
+    let misses = 2;
+    cache.get = async (k) => (misses-- > 0 ? null : get.call(cache, k));
+    assert.equal((await pushVapidPublic()).publicKey, publicKey);
+  }));
+
+test('subscribe, change prefs, unsubscribe; only the owner can', () =>
+  withStore(async (cache) => {
+    assert.equal((await pushSubscribe({ subscription: SUB(), prefs: OPEN })).ok, true);
+    const writes = cache.writes;
+    assert.equal((await pushSubscribe({ subscription: SUB(), prefs: OPEN })).ok, true);
+    assert.equal(cache.writes, writes, 'an unchanged re-registration writes nothing');
+
+    const other = 'AAAAAAAAAAAAAAAAAAAAAA';
+    assert.equal((await pushSubscribe({ subscription: { ...SUB(), keys: { p256dh: P256, auth: other } } })).status, 403);
+    assert.equal((await pushUpdatePrefs({ endpoint: SUB().endpoint, auth: other, prefs: {} })).status, 403);
+    assert.equal((await pushUnsubscribe({ endpoint: SUB().endpoint, auth: other })).status, 403);
+
+    assert.equal((await pushUpdatePrefs({ endpoint: SUB().endpoint, auth: AUTH, prefs: { mode: 'breaking', evil: 1 } })).ok, true);
+    // the service worker re-registers without prefs: the stored ones stay
+    await pushSubscribe({ subscription: SUB() });
+    const id = subscriptionId(SUB().endpoint);
+    const stored = (await kvGet(`push:subs:${parseInt(id.slice(0, 2), 16) % 8}`))[id];
+    assert.equal(stored.prefs.mode, 'breaking');
+    assert.equal('evil' in stored.prefs, false);
+
+    assert.deepEqual(await pushUnsubscribe({ endpoint: SUB().endpoint, auth: AUTH }), { ok: true, status: 200, removed: true });
+    assert.equal((await pushUpdatePrefs({ endpoint: SUB().endpoint, auth: AUTH, prefs: {} })).status, 404);
+    assert.equal((await pushSubscribe({ subscription: { ...SUB(), endpoint: 'https://evil.example/x' } })).status, 400);
+  }));
+
+test('a test alert goes to the caller only, once a minute, and removes a dead subscription', () =>
+  withStore(async () => {
+    await pushSubscribe({ subscription: SUB(1), prefs: OPEN });
+    await pushSubscribe({ subscription: SUB(2), prefs: OPEN });
+    const log = [];
+    const me = { endpoint: SUB(1).endpoint, auth: AUTH };
+    assert.equal((await pushTest(me, { send: okSend(log) })).ok, true);
+    assert.deepEqual(log.map((m) => m.subscription.endpoint), [SUB(1).endpoint]);
+    assert.equal(log[0].payload.test, true);
+    assert.match(log[0].vapid.subject, /^https:\/\//);
+    assert.equal((await pushTest(me, { send: okSend(log) })).status, 429);
+    const dead = await pushTest({ endpoint: SUB(2).endpoint, auth: AUTH }, { send: async () => ({ ok: false, status: 410, gone: true }) });
+    assert.equal(dead.status, 410);
+    assert.equal((await pushTest({ endpoint: SUB(2).endpoint, auth: AUTH }, { send: okSend(log) })).status, 404);
+  }));
+
+test('a run sends each reader each story once, and runs are spaced out', () =>
+  withStore(async () => {
+    for (const n of [1, 2, 3]) await pushSubscribe({ subscription: SUB(n), prefs: OPEN });
+    const log = [];
+    const t = Date.now();
+    const deps = { feed: (now) => FEED(now)(), send: okSend(log) };
+    const first = await runDispatch({ now: t, deps });
+    assert.deepEqual([first.subscriptions, first.sent, first.failed], [3, 3, 0]);
+    assert.equal((await runDispatch({ now: t + MIN, deps })).skipped, 'recent');
+    const second = await runDispatch({ now: t + MIN_RUN_GAP_MS, deps });
+    assert.equal(second.sent, 0);
+    const third = await runDispatch({ now: t + 2 * MIN_RUN_GAP_MS, deps: { ...deps, feed: (now) => FEED(now, [{}, { id: 'new' }])() } });
+    assert.equal(third.sent, 3);
+    assert.equal(log.length, 6);
+    assert.equal(JSON.stringify(third).includes('fcm'), false, 'the public summary carries no subscriber data');
+  }));
+
+test('dead subscriptions are dropped at once, flaky ones after five failures', () =>
+  withStore(async () => {
+    await pushSubscribe({ subscription: SUB(1), prefs: OPEN });
+    await pushSubscribe({ subscription: SUB(2), prefs: OPEN });
+    let t = Date.now();
+    const send = async (m) => (m.subscription.endpoint === SUB(1).endpoint ? { ok: false, status: 410, gone: true } : { ok: false, status: 500, gone: false });
+    const deps = { feed: (now) => FEED(now)(), send };
+    const first = await runDispatch({ now: t, deps });
+    assert.deepEqual([first.failed, first.removed], [2, 1]);
+    for (let i = 0; i < 4; i++) await runDispatch({ now: (t += MIN_RUN_GAP_MS), deps });
+    const after = await runDispatch({ now: t + MIN_RUN_GAP_MS, deps });
+    assert.equal(after.subscriptions, 0);
+  }));
+
+test('if the store loses a reader, their next visit restores them', () =>
+  withStore(async (cache) => {
+    await pushSubscribe({ subscription: SUB(), prefs: OPEN });
+    cache.map.clear();
+    const t = Date.now();
+    assert.equal((await runDispatch({ now: t, deps: { feed: (now) => FEED(now)(), send: okSend([]) } })).subscriptions, 0);
+    await pushSubscribe({ subscription: SUB(), prefs: OPEN });
+    const log = [];
+    await runDispatch({ now: t + MIN_RUN_GAP_MS, deps: { feed: (now) => FEED(now)(), send: okSend(log) } });
+    assert.equal(log.length, 1);
+  }));

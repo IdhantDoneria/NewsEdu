@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { kvRange, kvAvailable } from '@/lib/store/kv.mjs';
+import { kvRange, kvDriver } from '@/lib/store/kv.mjs';
 import { readJsonBounded } from '@/lib/intelligence/http.mjs';
 import {
   recordEvent,
@@ -47,11 +47,11 @@ export async function GET(request) {
     return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
   }
 
-  const events = await kvRange(TELEMETRY_KEY, 0, MAX_EVENTS - 1);
+  const events = await kvRange(TELEMETRY_KEY, 0, MAX_EVENTS - 1, { local: true });
   const recent = Math.min(100, Math.max(0, Number(url.searchParams.get('recent')) || 0));
   return NextResponse.json(
     {
-      durable: kvAvailable(),
+      durable: kvDriver() === 'redis',
       summary: summarizeEvents(events),
       ...(recent ? { recent: events.slice(0, recent) } : {}),
     },

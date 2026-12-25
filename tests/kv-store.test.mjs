@@ -194,3 +194,118 @@ test('rest: a hung request is aborted by the timeout and falls through', async (
   assert.equal(await kvGet('k'), 'v'); // served from memory after the failed write
   clearTimeout(keepAlive);
 });
+
+/* ------------------------- Vercel Runtime Cache driver ------------------------- */
+
+const K = await import('../lib/store/kv.mjs');
+
+function fakeCache() {
+  const map = new Map();
+  return {
+    map,
+    async get(k) {
+      return map.has(k) ? structuredClone(map.get(k)) : null;
+    },
+    async set(k, v, opts) {
+      assert.ok(opts.ttl >= 1);
+      map.set(k, structuredClone(v));
+    },
+    async delete(k) {
+      map.delete(k);
+    },
+  };
+}
+async function onVercel(fn, cache = fakeCache()) {
+  K.setTestRuntimeCache(cache);
+  try {
+    await fn(cache);
+  } finally {
+    K.setTestRuntimeCache(null);
+  }
+}
+
+test('vercel: chosen when the platform cache is there, but Redis still wins', () =>
+  onVercel(async () => {
+    assert.equal(K.kvDriver(), 'vercel');
+    assert.equal(K.kvAvailable(), true);
+    process.env.KV_REST_API_URL = 'https://kv.example.com';
+    process.env.KV_REST_API_TOKEN = 't';
+    assert.equal(K.kvDriver(), 'redis');
+    delete process.env.KV_REST_API_URL;
+    delete process.env.KV_REST_API_TOKEN;
+  }));
+
+test('vercel: values, counters, lists and hashes round trip, large values compressed', () =>
+  onVercel(async (cache) => {
+    const big = { text: 'lorem ipsum '.repeat(5000) };
+    await K.kvSet('v:big', big);
+    assert.deepEqual(await K.kvGet('v:big'), big);
+    assert.ok(JSON.stringify([...cache.map.values()][0]).length < 5000);
+    assert.equal(await K.kvIncr('v:n', { ttlSec: 60 }), 1);
+    assert.equal(await K.kvIncr('v:n', { ttlSec: 60 }), 2);
+    await K.kvPush('v:l', 'a', { max: 2 });
+    await K.kvPush('v:l', 'b', { max: 2 });
+    assert.equal(await K.kvPush('v:l', 'c', { max: 2 }), 2);
+    assert.deepEqual(await K.kvRange('v:l'), ['c', 'b']);
+    await K.kvHSet('v:h', { a: 1, b: { c: 2 } });
+    await K.kvHSet('v:h', { a: 3 });
+    await K.kvHDel('v:h', 'b');
+    assert.deepEqual(await K.kvHGetAll('v:h'), { a: 3 });
+    assert.equal(await K.kvDel('v:big'), true);
+    assert.equal(await K.kvGet('v:big'), null);
+  }));
+
+test('vercel: concurrent writes in one instance do not lose each other', () =>
+  onVercel(async () => {
+    await Promise.all(Array.from({ length: 25 }, (_, i) => K.kvHSet('v:c', { [`f${i}`]: i })));
+    assert.equal(Object.keys(await K.kvHGetAll('v:c')).length, 25);
+    const counts = await Promise.all(Array.from({ length: 10 }, () => K.kvIncr('v:cc')));
+    assert.equal(Math.max(...counts), 10);
+  }));
+
+test('vercel: one read that comes back empty does not wipe a hash on the next write', () =>
+  onVercel(async (cache) => {
+    await K.kvHSet('v:w', { keep: 1 });
+    const get = cache.get;
+    let misses = 1;
+    cache.get = async (k) => (misses-- > 0 ? null : get(k));
+    await K.kvHSet('v:w', { add: 2 });
+    assert.deepEqual(await K.kvHGetAll('v:w'), { keep: 1, add: 2 });
+  }));
+
+test('vercel: a broken cache falls back to memory and never throws; local counters skip it', async () => {
+  const broken = { get: async () => { throw new Error('down'); }, set: async () => { throw new Error('down'); }, delete: async () => { throw new Error('down'); } };
+  await onVercel(async () => {
+    assert.equal(await K.kvSet('v:m', 5), true);
+    assert.equal(await K.kvIncr('v:mm'), 1);
+    await K.kvHSet('v:mh', { a: 1 });
+  }, broken);
+  await onVercel(async (cache) => {
+    await K.kvIncr('v:local', { local: true });
+    await K.kvPush('v:locall', 1, { local: true });
+    assert.equal(cache.map.size, 0);
+    assert.deepEqual(await K.kvRange('v:locall', 0, -1, { local: true }), [1]);
+  });
+});
+
+test('rest: hash commands', async () => {
+  const calls = [];
+  const real = globalThis.fetch;
+  process.env.KV_REST_API_URL = 'https://kv.example.com';
+  process.env.KV_REST_API_TOKEN = 't';
+  globalThis.fetch = async (_u, init) => {
+    const cmds = JSON.parse(init.body);
+    calls.push(...cmds);
+    return new Response(JSON.stringify(cmds.map((c) => ({ result: c[0] === 'HGETALL' ? ['a', '1', 'b', '{"c":2}'] : 1 }))));
+  };
+  try {
+    assert.deepEqual(await K.kvHGetAll('h'), { a: 1, b: { c: 2 } });
+    await K.kvHSet('h', { a: 1, b: { c: 2 } });
+    await K.kvHDel('h', ['a']);
+    assert.deepEqual(calls, [['HGETALL', 'h'], ['HSET', 'h', 'a', '1', 'b', '{"c":2}'], ['HDEL', 'h', 'a']]);
+  } finally {
+    globalThis.fetch = real;
+    delete process.env.KV_REST_API_URL;
+    delete process.env.KV_REST_API_TOKEN;
+  }
+});

@@ -10,5 +10,5 @@ export async function POST(request) {
   if (blocked) return blocked;
   const { body, response } = await readBody(request);
   if (response) return response;
-  return reply(await pushSubscribe({ subscription: body.subscription, prefs: body.prefs, ua: request.headers.get('user-agent') || '' }));
+  return reply(await pushSubscribe({ subscription: body.subscription, prefs: body.prefs}));
 }

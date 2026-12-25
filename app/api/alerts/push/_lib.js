@@ -3,7 +3,7 @@ import { pushAvailable } from '@/lib/alerts/push-server.mjs';
 import { rateLimit } from '@/lib/intelligence/ratelimit.mjs';
 import { readJsonBounded } from '@/lib/intelligence/http.mjs';
 
-/** Shared plumbing for the five push routes: dormant check, per-client limit, bounded body, uniform replies. */
+/** Shared plumbing for the five push routes: availability check, per-client limit, bounded body, uniform replies. */
 
 const NO_STORE = { 'Cache-Control': 'no-store' };
 
@@ -11,7 +11,7 @@ export const json = (body, status = 200, extra = {}) => NextResponse.json(body, 
 
 /**
  * Returns a Response to send back, or null to carry on.
- * 503 when push is not configured (the dormant state), 429 when over the limit.
+ * 503 when there is no shared store (local dev) or push is switched off, 429 when over the limit.
  */
 export async function guard(request, { scope, limit, windowSec }) {
   if (!pushAvailable()) return json({ error: 'push-not-configured' }, 503);
