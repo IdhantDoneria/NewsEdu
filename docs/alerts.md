@@ -2,17 +2,16 @@
 
 The product contract is `docs/alerts-design.md`. This page is about running it.
 
-## What is deployed where
+## What runs where
 
 | Piece | Where it runs | Needs |
 |---|---|---|
 | Detection, `GET /api/alerts` | the Next.js app (`lib/alerts/detect.mjs`, `market.mjs`, `feed.mjs`) | nothing; no model is ever called |
 | In-app bell, toasts, system notifications while the app is open | the browser | nothing |
-| Push proxy routes `/api/alerts/push/*` | the Next.js app (`lib/alerts/push-server.mjs`) | two env vars (below); answer `503 {"error":"push-not-configured"}` without them |
-| Subscription store, scheduler | a Supabase Postgres project (`supabase/migrations/0001_meridian_alerts.sql`) | a Supabase project, `pg_cron` and `pg_net` |
-| Dispatcher | a Supabase Edge Function (`supabase/functions/dispatch/`) | the function deployed once |
+| Subscriptions and sending | the Next.js app (`lib/alerts/push-server.mjs`, `plan.mjs`, `webpush.mjs`), stored in the Meridian Store (`docs/storage.md`) | nothing; keys are minted on first use |
+| Scheduler | Vercel Schedules (`vercel.json`) calling `GET /api/alerts/tick` | nothing |
 
-**As shipped, background push is off.** Nothing in this repository is deployed to Supabase and no project is configured. Without the env vars the feed reports `push: { available: false }`, the routes answer 503, and the in-app channels work as normal.
+Push needs a store every server instance can see, so it is off in local development.
 
 ## How detection works (so you can tune it)
 
@@ -32,46 +31,26 @@ Market alerts come from live prices (`lib/alerts/market.mjs`): Brent/WTI >= 5%, 
 
 To tune: edit the vocabulary or `PARAMS` in `detect.mjs`, run `node --test tests/alerts-detect.test.mjs`. The tests replay the production snapshots (`tests/fixtures/snapshots/*`) and a live capture (`tests/fixtures/alerts/live-2026-12-25.json`) with named headlines that must and must not alert. Telemetry event `alerts` (`count`, `critical`, `breaking`, `notable`, `ms`) shows the live volume; a normal day should stay at 0-1 critical, up to 3 breaking and up to 8 notable.
 
-## Turn background push on
+## Background push
 
-You need: a Supabase project, the Supabase CLI (`supabase`), and your deployed site's URL.
+**Schedule.** Every 15 minutes from 01:00 to 18:59 UTC (06:30 to 00:29 in India) and hourly overnight. 15 minutes is the shortest interval the Vercel Hobby plan allows, and a run may start up to 15 minutes late, so an alert reaches a closed app within about 30 minutes of the feeds carrying it. An open app checks every minute.
 
-1. **Create or choose a Supabase project.** A dedicated project keeps it simple. Enable the `pg_cron` and `pg_net` extensions (Dashboard, Database, Extensions); the migration also runs `create extension if not exists` for both.
-2. **Apply the migration.** `supabase db push`, or paste `supabase/migrations/0001_meridian_alerts.sql` into the SQL editor. It is idempotent. It creates the private `meridian` schema (RLS on, no policies, no grants), the four `public.alerts_*` functions (the only thing the publishable key can call), and a cron job `meridian-alerts-dispatch` every two minutes.
-3. **Set the three config rows** (SQL editor):
-   ```sql
-   update meridian.config set value = 'https://YOUR-SITE/api/alerts' where key = 'feed_url';
-   update meridian.config set value = 'https://YOUR-PROJECT-REF.supabase.co/functions/v1/dispatch' where key = 'dispatch_url';
-   update meridian.config set value = 'mailto:you@your-domain' where key = 'vapid_subject';
-   ```
-   The cron job does nothing until `dispatch_url` is a real URL. `dispatch_key` is generated for you.
-4. **Deploy the function** (from this repo): `supabase functions deploy dispatch --no-verify-jwt --project-ref YOUR-PROJECT-REF`. JWT verification must be off (`supabase/config.toml` says so): callers prove themselves with the dispatch key (cron) or the subscription's own auth secret (test sends). The function reads `SUPABASE_DB_URL` itself; nothing to set.
-5. **Mint the VAPID keys.** Within two minutes the cron job runs the function, which generates the keypair into `meridian.config`. To do it now:
-   ```sql
-   select value from meridian.config where key = 'dispatch_key';
-   ```
-   then `curl -X POST https://YOUR-PROJECT-REF.supabase.co/functions/v1/dispatch -H 'x-dispatch-key: THE-KEY' -d '{}'`. Check that `select public.alerts_vapid_public();` returns a value.
-6. **Point the app at it.** In the site's environment (Vercel project settings) set:
-   - `ALERTS_SUPABASE_URL` = `https://YOUR-PROJECT-REF.supabase.co`
-   - `ALERTS_SUPABASE_KEY` = the project's **publishable** key (`sb_publishable_...`, Dashboard, Settings, API Keys). Never the secret or service-role key.
+**Cost.** A run rebuilds both editions: about 2 to 3 CPU-seconds, so roughly 2 of the 4 free CPU-hours a month. Run it more often only on a paid plan. The brief it builds is shared with visitors, who then do not pay for a rebuild.
 
-   Redeploy. `GET /api/alerts/push/config` now returns `{ available: true, publicKey }` and the feed's `push.available` is true; the settings page offers background alerts.
-7. **Verify.** Subscribe from the site, press "Send me a test alert" (`POST /api/alerts/push/test`), check `select * from meridian.dispatch_state;` (last run and summary) and the function logs.
+**A run** (`runDispatch`): skip if the last one was under 8 minutes ago; build the feed from fresh news; keep alerts first seen in the last 4 h (10 h for market moves); decide per reader with `shouldNotify` (mode, topics, quiet hours, daily cap); send in batches of 10, at most 250 per run and 2 per reader; remember what was sent for 24 h. A story is sent again only if its score rose by 15 and 6 h have passed. 404/410 removes a subscription at once, five straight failures remove it too.
 
-Limits worth knowing: 20,000 active subscriptions (the RPC refuses beyond that), 250 sends per run (the rest go out on the next run, critical first), a push is skipped if the alert was first seen more than 4 h ago (10 h for market moves), a story is pushed again only if its score rose by 15 and 6 h have passed, and 5 consecutive failures deactivate a subscription (404/410 do so at once). Edge Functions have a small CPU budget, which is why the per-run cap exists.
+**Self-repair.** The store may evict data. Each browser keeps the master copy of its own subscription and registers it again a few times a day (`reconcilePush`), so a lost record, or even a lost site key, is restored on the reader's next visit without a new permission prompt.
 
-## Roll back
+**Check it.** `GET /api/alerts/tick` returns the last run (`subscriptions`, `sent`, `failed`, counts only). `/alerts` on the site has "Send a test alert". Telemetry event: `dispatch`.
 
-- **Stop pushes now, keep everything:** `select cron.unschedule('meridian-alerts-dispatch');`
-- **Turn the app side off:** remove `ALERTS_SUPABASE_URL` / `ALERTS_SUPABASE_KEY` and redeploy. The routes go back to 503, the feed to `push.available=false`, the in-app bell is unaffected.
-- **Remove the dispatcher:** `supabase functions delete dispatch --project-ref YOUR-PROJECT-REF`.
-- **Remove all data:** `drop schema meridian cascade; drop function public.alerts_vapid_public(), public.alerts_subscribe(text,text,text,jsonb,text), public.alerts_update_prefs(text,text,jsonb), public.alerts_unsubscribe(text,text);`
-- **Rotate the dispatch key:** `update meridian.config set value = replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '') where key = 'dispatch_key';`
-- **Rotate the VAPID keys** (every browser must then re-subscribe): delete the `vapid_public` and `vapid_private` rows and run the function once.
+**Turn it off.** Set `ALERTS_PUSH=0` in the environment and redeploy, or remove `schedules` from `vercel.json`.
+
+**Limits.** 2,000 subscriptions.
 
 ## Security notes
 
-- The `meridian` schema is not exposed: RLS is enabled everywhere with no policies and all privileges are revoked from `anon`/`authenticated`/`public`. The VAPID private key and the dispatch key live in `meridian.config` and are only reachable by the Edge Function's database connection.
-- The publishable key can call exactly four functions. Each is `security definer` with an empty `search_path`, validates the endpoint against an allow-list of real push services (FCM, Mozilla autopush, WNS, Apple web push) and the key lengths, normalises preferences, and requires the subscription's `auth` secret for update, unsubscribe and re-subscribe.
-- The Next.js routes validate again, cap request bodies at 8 KB and rate-limit per client (subscribe 12/h, prefs 60/h, unsubscribe 30/h, test 1/min, config 120/min).
-- `supabase/functions/dispatch/match.mjs` is a byte-identical copy of `lib/alerts/match.mjs` (a test enforces it): after editing the original, `cp lib/alerts/match.mjs supabase/functions/dispatch/match.mjs` and redeploy the function.
+- The VAPID private key and the subscriptions live only in the store. No route returns them.
+- Endpoints must be on an allow-list of real push services (FCM, Mozilla autopush, WNS, Apple), checked on subscribe and again before every send, so the sender cannot be aimed at arbitrary URLs.
+- Changing, removing or testing a subscription requires its `auth` secret, which only that browser has.
+- `/api/alerts/tick` is public but takes no input, returns counts only and does work at most once per 8 minutes.
+- Bodies are capped at 8 KB and routes are rate-limited per client (subscribe 12/h, prefs 60/h, unsubscribe 30/h, test 1/min, config 120/min).

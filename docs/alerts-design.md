@@ -5,7 +5,7 @@ Goal: tell a reader when something genuinely important, new or unexpected happen
 ## Channels (all share one alert feed)
 1. **In-app**: bell + inbox panel, live toast while the app is open. Needs nothing.
 2. **System notifications while the app is open** (tab or installed PWA, even backgrounded): the page polls the feed and calls `registration.showNotification`. Needs only the browser permission.
-3. **Background Web Push** (app closed): `supabase/` holds the dispatcher (pg_cron -> Edge Function -> push services) and `app/api/alerts/push/*` the proxy routes. It stays OFF (routes answer 503 `push-not-configured`, feed says `push.available=false`) until a Supabase project is configured: see `docs/alerts.md`. Every client path must work with it off.
+3. **Background Web Push** (app closed): Vercel Schedules calls `GET /api/alerts/tick`, which rebuilds the news and pushes new alerts to the subscriptions in the Meridian Store (`docs/alerts.md`, `docs/storage.md`). It needs a shared store, so it is off in local dev (routes answer 503 `push-not-configured`, feed says `push.available=false`). Every client path must work with it off.
 
 ## Alert object (`lib/alerts/detect.mjs` produces, everything else consumes)
 ```
@@ -38,7 +38,7 @@ Expect on a normal news day: <= 1 critical, <= 3 breaking, <= 8 notable across b
 ## Client storage (`lib/client/alerts.js`)
 `localStorage['meridian.alerts.v1'] = { prefs, setup: { done, dismissedAt }, seen: {id: ts}, inbox: Alert[] (last 40, newest first, with receivedAt), lastPollAt, push: { endpoint, auth } | null, nudge: { shownAt } }`. All reads/writes try/catch; the app must render without storage.
 
-## Push routes (all JSON; 503 `{error:'push-not-configured'}` when no backend is configured)
+## Push routes (all JSON; 503 `{error:'push-not-configured'}` without a shared store)
 - `GET  /api/alerts/push/config` -> `{ available, publicKey }`
 - `POST /api/alerts/push/subscribe` `{ subscription: PushSubscriptionJSON, prefs }` -> `{ ok: true }`
 - `POST /api/alerts/push/prefs` `{ endpoint, auth, prefs }`
