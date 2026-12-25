@@ -8,7 +8,7 @@ import AlertCard from './AlertCard';
 import { useAlerts } from './AlertsContext';
 import { ArrowIcon, CloseIcon, MeridianMark } from './icons';
 import { useDialog, useTick } from './useDialog';
-import { channelSummary, pausedLabel } from '@/lib/alerts/client-logic.mjs';
+import { channelSummary, pausedLabel, panelOrder } from '@/lib/alerts/client-logic.mjs';
 
 const DWELL_READ_MS = 1400;
 
@@ -181,7 +181,7 @@ export default function AlertsPanel({ anchorRef, edition }) {
             )
           ) : (
             <ul className="al-list" ref={listRef} onKeyDown={onListKey} aria-label="Recent alerts">
-              {inbox.map((alert) => (
+              {panelOrder(inbox).map((alert) => (
                 <AlertCard key={alert.id} alert={alert} now={now} onOpen={onOpen} />
               ))}
             </ul>
