@@ -450,7 +450,9 @@ test('a run sends each reader each story once, and runs are spaced out', () =>
     const deps = { feed: (now) => FEED(now)(), send: okSend(log) };
     const first = await runDispatch({ now: t, deps });
     assert.deepEqual([first.subscriptions, first.sent, first.failed], [3, 3, 0]);
-    assert.equal((await runDispatch({ now: t + MIN, deps })).skipped, 'recent');
+    assert.equal(first.lastScheduled, null);
+    assert.equal((await runDispatch({ now: t + MIN, scheduled: true, deps })).skipped, 'recent');
+    assert.equal((await runDispatch({ now: t + 2 * MIN, deps })).lastScheduled, t + MIN, 'a skipped scheduled call is still on record');
     const second = await runDispatch({ now: t + MIN_RUN_GAP_MS, deps });
     assert.equal(second.sent, 0);
     const third = await runDispatch({ now: t + 2 * MIN_RUN_GAP_MS, deps: { ...deps, feed: (now) => FEED(now, [{}, { id: 'new' }])() } });
