@@ -431,6 +431,7 @@ export default function ChatWidget() {
   const [ratings, setRatings] = useState({});
   const [focus, setFocus] = useState(null); // { clusterId, title } story the chat is pinned to
   const speech = useSpeech();
+  const [askBanner, setAskBanner] = useState(null); // question handed over from an alert landing
   const [speakingIdx, setSpeakingIdx] = useState(null);
   const logRef = useRef(null);
   const inputRef = useRef(null);
@@ -442,6 +443,23 @@ export default function ChatWidget() {
     setMemory(loadMemory());
     setLearn(loadLearn());
     setRatings(loadRatings());
+  }, []);
+
+  // An alert landing hands over a question: open the chat with it typed in (never sent for the reader).
+  useEffect(() => {
+    const take = (detail) => {
+      const q = typeof detail?.question === 'string' ? detail.question.trim().slice(0, 500) : '';
+      if (!q) return;
+      window.__meridianAsk = null;
+      setView('chat');
+      setOpen(true);
+      setInput(q);
+      setAskBanner(q);
+    };
+    if (window.__meridianAsk && Date.now() - (window.__meridianAsk.at || 0) < 120000) take(window.__meridianAsk);
+    const onAsk = (e) => take(e.detail);
+    window.addEventListener('meridian:ask', onAsk);
+    return () => window.removeEventListener('meridian:ask', onAsk);
   }, []);
 
   useEffect(() => {
@@ -503,6 +521,7 @@ export default function ChatWidget() {
         .map((m) => ({ role: m.role, text: m.text }));
 
       setMessages([...base, { role: 'user', text: opts.display || q }]);
+      setAskBanner(null);
       setInput('');
       setFollowUps([]);
       setBusy(true);
@@ -857,6 +876,16 @@ export default function ChatWidget() {
                   </button>
                 </div>
               )}
+            {askBanner && (
+              <div className="chat-ask-banner" role="note">
+                <span>
+                  From your alert: we drafted this question for you. Edit it, or press Send.
+                </span>
+                <button type="button" onClick={() => setAskBanner(null)} aria-label="Dismiss note">
+                  ✕
+                </button>
+              </div>
+            )}
             <form className="chat-form" onSubmit={onSubmit}>
               <textarea
                 ref={inputRef}
@@ -865,7 +894,7 @@ export default function ChatWidget() {
                 onKeyDown={onInputKey}
                 placeholder="Ask about the news…"
                 aria-label="Your question"
-                rows={1}
+                rows={input.length > 46 ? 3 : 1}
                 maxLength={500}
               />
               <button type="submit" disabled={busy || input.trim().length < 2}>

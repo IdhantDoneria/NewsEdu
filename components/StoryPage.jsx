@@ -5,6 +5,7 @@ import Link from 'next/link';
 
 import PageChrome from './intel/PageChrome';
 import ClassBadge from './intel/ClassBadge';
+import { AlertRibbon, ContinueBrief } from './alerts/AlertLanding';
 import {
   isFollowing,
   followStory,
@@ -462,6 +463,7 @@ export default function StoryPage({ id, editionHint }) {
         </div>
       }
     >
+      <AlertRibbon clusterId={id} />
       <div className="story-grid">
         <div className="story-main">
           <Section title="What Happened">
@@ -649,6 +651,7 @@ export default function StoryPage({ id, editionHint }) {
           )}
         </aside>
       </div>
+      <ContinueBrief clusterId={id} edition={cluster.edition} />
     </PageChrome>
   );
 }

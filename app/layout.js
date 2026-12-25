@@ -2,6 +2,7 @@ import './globals.css';
 import localFont from 'next/font/local';
 import ChatLoader from '@/components/ChatLoader';
 import PwaRegister from '@/components/PwaRegister';
+import AlertsProvider from '@/components/alerts/AlertsProvider';
 
 // Self-hosted variable fonts (Latin subset) committed to the repo, so the build
 // makes no network request to Google. Each exposes a CSS variable used in
@@ -45,9 +46,11 @@ export default function RootLayout({ children }) {
   return (
     <html lang="en" className={`${playfair.variable} ${sourceSerif.variable} ${inter.variable}`}>
       <body>
-        {children}
-        <ChatLoader />
-        <PwaRegister />
+        <AlertsProvider>
+          {children}
+          <ChatLoader />
+          <PwaRegister />
+        </AlertsProvider>
       </body>
     </html>
   );
