@@ -1,0 +1,6 @@
+# Supabase project settings for Meridian Alerts. Only what the dispatcher needs.
+# The dispatch function authenticates its own callers (dispatch key for cron,
+# the subscription's auth secret for tests), so gateway JWT checks are off:
+# the browser-facing routes use the publishable key, which is not a JWT.
+[functions.dispatch]
+verify_jwt = false
