@@ -405,3 +405,15 @@ test('subscriptionProof needs an https endpoint and the auth key', () => {
   assert.equal(subscriptionProof({ endpoint: 'http://push.example/x', keys: { auth: 'abc' } }), null);
   assert.equal(subscriptionProof({ endpoint: 'https://push.example/x' }), null);
 });
+
+import { panelOrder as _panelOrder } from '../lib/alerts/client-logic.mjs';
+test('panelOrder puts unread first, then the more serious tier, then the newer story', () => {
+  const mk = (id, tier, firstSeenAt, readAt) => ({ id, tier, firstSeenAt, readAt });
+  const out = _panelOrder([
+    mk('old-read-critical', 'critical', 1, 5),
+    mk('new-notable', 'notable', 90),
+    mk('old-breaking', 'breaking', 10),
+    mk('new-breaking', 'breaking', 80),
+  ]).map((a) => a.id);
+  assert.deepEqual(out, ['new-breaking', 'old-breaking', 'new-notable', 'old-read-critical']);
+});
