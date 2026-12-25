@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import Bell from '../alerts/Bell';
 
 const NAV = [
   { href: '/', label: 'Front Page' },
@@ -39,6 +40,7 @@ export default function PageChrome({ kicker, title, edition = 'geopolitics', chi
               </Link>
             ))}
           </nav>
+          <Bell />
         </div>
 
         <header className="masthead sub-masthead">

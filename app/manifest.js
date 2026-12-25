@@ -17,6 +17,7 @@ export default function manifest() {
       { name: 'Your Briefing', url: '/briefing' },
       { name: 'Search', url: '/search' },
       { name: 'Following', url: '/following' },
+      { name: 'Alerts', url: '/alerts' },
     ],
   };
 }

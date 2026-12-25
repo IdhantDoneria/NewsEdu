@@ -8,6 +8,9 @@ import { RankingPanel, WatchlistBar, WatchTags } from './PersonalTools';
 import { DEFAULT_WEIGHTS, matchWatchlist, rankArticles } from '@/lib/personal/ranking.mjs';
 import { loadWatchlist, loadWeights, saveWatchlist, saveWeights } from '@/lib/client/personalStore';
 import { getFollows, changesPayload } from '@/lib/client/userState';
+import Bell from './alerts/Bell';
+import { markAlertRead } from '@/lib/client/alerts';
+import { parseLanding } from '@/lib/alerts/client-logic.mjs';
 
 const EDITION_LABELS = {
   geopolitics: 'Geopolitics',
@@ -445,6 +448,22 @@ export default function Dashboard({ initialData = null }) {
     return () => clearInterval(id);
   }, []);
 
+  // Landing from an alert (/?edition=finance&from=alert&aid=..&ask=..): open the
+  // right edition, hand the question to the chat (prefilled, never auto-sent),
+  // mark the alert read and tidy the URL.
+  useEffect(() => {
+    const landing = parseLanding(window.location.search);
+    if (!landing) return;
+    if (landing.edition === 'finance') setEdition('finance');
+    if (landing.aid) markAlertRead(landing.aid);
+    if (landing.ask) {
+      const detail = { question: landing.ask, edition: landing.edition || 'geopolitics', at: Date.now() };
+      window.__meridianAsk = detail;
+      window.dispatchEvent(new CustomEvent('meridian:ask', { detail }));
+    }
+    window.history.replaceState(window.history.state, '', window.location.pathname + window.location.hash);
+  }, []);
+
   useEffect(() => {
     if (seeded.current && edition === 'geopolitics') {
       // First paint came with the page. Only refresh quietly if it is old.
@@ -520,6 +539,7 @@ export default function Dashboard({ initialData = null }) {
               </button>
             ))}
           </nav>
+          <Bell />
         </div>
 
         <header className="masthead">
