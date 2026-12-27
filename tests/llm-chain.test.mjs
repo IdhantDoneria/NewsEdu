@@ -123,6 +123,15 @@ test('parseModelJson repairs the slips small models make', () => {
   assert.throws(() => parseModelJson('not json at all'));
 });
 
+test('a reply stuck in a loop costs milliseconds, however long it is', () => {
+  const n = 200_000;
+  const t0 = performance.now();
+  assert.equal(parseModelJson(`{"a":[${'[],'.repeat(n / 4)}]`).a.length, n / 4);
+  assert.throws(() => parseModelJson(`{"a":${'['.repeat(n)}`), /nested too deeply/);
+  assert.deepEqual(parseModelJson('```json\n{"a":1' + ' '.repeat(n) + '}\n```'), { a: 1 });
+  assert.ok(performance.now() - t0 < 2000);
+});
+
 test('a truncated story analysis is salvaged down to its complete part', () => {
   const cut = '{"whatHappened":{"text":"The EU approved a package for Ukraine.","classification":"FACT","citations":["a1"]},"whyItMatters":[{"text":"Money flows","classification":"ANALYSIS"},{"text":"Half a sen';
   const v = parseModelJson(cut);
