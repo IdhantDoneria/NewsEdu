@@ -13,6 +13,7 @@ import { compareSources } from '../lib/intelligence/compare.mjs';
 import { detectChanges } from '../lib/intelligence/changes.mjs';
 import { clusterVersion } from '../lib/intelligence/cluster.mjs';
 import { resetKvHealth, setTestRuntimeCache } from '../lib/store/kv.mjs';
+import { trackBackground } from './helpers/background.mjs';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -23,6 +24,7 @@ const EVENTS = ['declares state of emergency after deadly floods', 'signs defenc
 
 let wire; // [{ title, link, at }]
 let store; // the pretend Runtime Cache
+let background;
 const story = (place, event) => ({ title: `${PLACES[place]} ${EVENTS[event]}`, link: `https://news.example/${place}-${event}`, at: Date.now() - 20 * MIN });
 const page = (event) => PLACES.map((_, i) => story(i, event));
 
@@ -30,6 +32,7 @@ beforeEach(() => {
   mock.timers.enable({ apis: ['Date'], now: START });
   store = { map: new Map(), reads: 0, async get(k) { this.reads++; return structuredClone(this.map.get(k)) ?? null; }, async set(k, v) { this.map.set(k, structuredClone(v)); }, async delete(k) { this.map.delete(k); } };
   setTestRuntimeCache(store);
+  background = trackBackground();
   resetKvHealth();
   _resetIngest();
   console.error = () => {};
@@ -37,17 +40,18 @@ beforeEach(() => {
   globalThis.fetch = async () =>
     new Response(`<rss><channel>${wire.map((s) => `<item><title>${s.title}</title><link>${s.link}</link><pubDate>${new Date(s.at).toUTCString()}</pubDate><description>${`${s.title}, officials said. `.repeat(6)}</description></item>`).join('')}</channel></rss>`, { headers: { 'content-type': 'application/xml' } });
 });
-afterEach(() => {
+afterEach(async () => {
+  await background.done(); // or it would write into the next test's store
+  background.stop();
   mock.timers.reset();
   setTestRuntimeCache(null);
   globalThis.fetch = real.fetch;
   console.error = real.error;
 });
 const later = (ms) => mock.timers.setTime(Date.now() + ms);
-const settle = () => new Promise((r) => setTimeout(r, 30)); // the store is written behind the reply
 const build = async () => {
   const brief = await getEditionBrief('geopolitics', { fresh: true });
-  await settle();
+  await background.done(); // the store is written behind the reply
   return brief;
 };
 
