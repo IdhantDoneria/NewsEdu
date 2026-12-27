@@ -97,10 +97,26 @@ summary:focus-visible,
   outline-offset: 4px;
 }
 
+/* iPhones zoom the page in on any field whose text is under 16px, and stay there. */
+@media (pointer: coarse) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
 .shell {
   max-width: 1280px;
   margin: 0 auto;
   padding: 0 32px 80px;
+}
+
+/* Text that comes from outside may hold one endless word (a URL, a token): break it rather than widen the page. */
+:is(.lead-card, .rail-item, .news-card, .search-result, .brief-item, .market-article, .change-card, .follow-block, .story-main, .story-rail, .recall-main, .chat-msg, .saved-searches, .what-changed-strip, .al-card, .al-toast, .trends-list, .watch-list)
+  :is(h2, h3, h4, p, li, a, b, span),
+.sub-title {
+  overflow-wrap: anywhere;
 }
 
 /* ----------------------------- Masthead ----------------------------- */
@@ -1098,6 +1114,18 @@ summary:focus-visible,
   font-style: italic;
   font-size: 1.2rem;
 }
+.state-box .refresh-btn { margin: 14px auto 0; font-style: normal; }
+.state-box .state-actions { display: flex; flex-wrap: wrap; gap: 14px; justify-content: center; align-items: center; margin-top: 12px; }
+.state-box .state-actions .refresh-btn { margin: 0; }
+.wire-note { padding: 10px 0 0; }
+
+.crash-page { padding-top: 14vh; min-height: 70vh; max-width: 640px; }
+.crash-page h1 { font-family: var(--serif-display); font-size: clamp(1.7rem, 6vw, 2.6rem); line-height: 1.15; margin-bottom: 12px; }
+.crash-page p { color: var(--ink-soft); line-height: 1.6; }
+.crash-page details { margin-top: 34px; font-family: var(--sans); font-size: 0.85rem; color: var(--ink-soft); }
+.crash-page details p { margin: 10px 0 14px; }
+.crash-page summary { cursor: pointer; }
+.crash-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-top: 22px; }
 
 .press {
   width: 54px;
@@ -1571,6 +1599,8 @@ summary:focus-visible,
   border: 1px solid var(--accent);
   border-radius: 2px;
   cursor: pointer;
+  display: inline-block;
+  text-decoration: none;
 }
 .follow-btn:hover { filter: brightness(1.12); }
 .follow-btn.on {
@@ -2009,7 +2039,7 @@ summary:focus-visible,
 }
 @media (max-width: 640px) {
   .topbar { flex-wrap: wrap; }
-  .intel-nav { width: 100%; justify-content: flex-start; }
+  .intel-nav { width: 100%; justify-content: flex-start; flex-wrap: wrap; row-gap: 4px; }
   .sub-title { font-size: 1.35rem; }
   .ask-form { flex-direction: column; }
   .quiz-card { padding: 16px; }

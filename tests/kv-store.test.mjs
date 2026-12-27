@@ -1,7 +1,7 @@
 import test, { beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { kvAvailable, kvGet, kvSet, kvDel, kvIncr, kvPush, kvRange } from '../lib/store/kv.mjs';
+import { kvAvailable, kvGet, kvSet, kvDel, kvIncr, kvPush, kvRange, resetKvHealth } from '../lib/store/kv.mjs';
 
 const ENV_KEYS = ['UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL', 'KV_REST_API_TOKEN'];
 const realFetch = globalThis.fetch;
@@ -12,6 +12,7 @@ beforeEach(() => {
   saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
   for (const k of ENV_KEYS) delete process.env[k];
   globalThis.__meridianKv.map.clear();
+  resetKvHealth();
 });
 
 afterEach(() => {

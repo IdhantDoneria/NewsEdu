@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 
 import PageChrome from './intel/PageChrome';
@@ -11,8 +11,11 @@ import {
   markVisit,
   changesPayload,
 } from '@/lib/client/userState';
+import { getJson } from '@/lib/client/http';
+import { remember, remembered } from '@/lib/client/visit';
 
 function timeAgo(ts) {
+  if (!Number.isFinite(ts)) return 'recently';
   const mins = Math.floor((Date.now() - ts) / 60000);
   if (mins < 60) return `${Math.max(1, mins)}m ago`;
   const hrs = Math.floor(mins / 60);
@@ -45,48 +48,51 @@ function ChangeCard({ change }) {
 }
 
 export default function Following() {
-  const [follows, setFollows] = useState([]);
-  const [deltas, setDeltas] = useState(null); // clusterId -> result
-  const [loading, setLoading] = useState(true);
-  const [hydrated, setHydrated] = useState(false);
+  // clusterId -> result; null until a check has succeeded. Kept, so Back shows the list at once.
+  const [deltas, setDeltas] = useState(() => remembered('deltas') || null);
+  const [follows, setFollows] = useState(() => (deltas ? getFollows() : []));
+  const [error, setError] = useState(null);
+  const [loading, setLoading] = useState(!deltas);
+  const [hydrated, setHydrated] = useState(Boolean(deltas));
+  const request = useRef(0);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (quiet) => {
+    const mine = ++request.current;
     const f = getFollows();
     setFollows(f);
+    setError(null);
     if (f.length === 0) {
-      setDeltas(new Map());
       setLoading(false);
       return;
     }
-    setLoading(true);
+    if (quiet !== true) setLoading(true);
     try {
-      const res = await fetch('/api/changes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(changesPayload()),
-      });
-      const json = await res.json();
-      setDeltas(new Map((json.results || []).map((r) => [r.clusterId, r])));
-    } catch {
-      setDeltas(new Map());
-    } finally {
-      setLoading(false);
+      const json = await getJson('/api/changes', { body: changesPayload() });
+      if (mine !== request.current) return;
+      const results = (Array.isArray(json.results) ? json.results : []).filter((r) => r?.expired || Array.isArray(r?.changes));
+      const next = new Map(results.map((r) => [r.clusterId, r]));
+      remember('deltas', next);
+      setDeltas(next);
+    } catch (err) {
+      if (mine !== request.current) return;
+      setError(err.message);
     }
+    setLoading(false);
   }, []);
 
   useEffect(() => {
     setHydrated(true);
   }, []);
   useEffect(() => {
-    if (hydrated) refresh();
+    if (hydrated) refresh(Boolean(remembered('deltas')));
   }, [hydrated, refresh]);
 
   const onUnfollow = useCallback(
     (id) => {
       unfollowStory(id);
-      refresh();
+      setFollows(getFollows());
     },
-    [refresh]
+    []
   );
 
   const caughtUp = useCallback(
@@ -116,6 +122,14 @@ export default function Following() {
         </div>
       ) : (
         <div className="follow-list">
+          {error && (
+            <div className="state-box" role="alert">
+              <p>{error}</p>
+              <button type="button" className="refresh-btn" onClick={refresh}>
+                Try again
+              </button>
+            </div>
+          )}
           {follows.map((f) => {
             const delta = deltas?.get(f.clusterId);
             return (
@@ -132,10 +146,12 @@ export default function Following() {
                   </div>
                 </div>
 
-                {!delta || delta.expired ? (
+                {!delta ? (
+                  <p className="meta">Not checked for changes yet.</p>
+                ) : delta.expired ? (
                   <p className="meta expired-note">
-                    This story has left the live 72-hour window. Your notes and history keep it;
-                    fresh developments will start a new story cluster.
+                    This story has left the live 72-hour window. If it returns to the news, it will
+                    appear as a new story.
                   </p>
                 ) : delta.changes.length === 0 ? (
                   <p className="meta no-change-note">

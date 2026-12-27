@@ -1,18 +1,23 @@
 import { NextResponse } from 'next/server';
-import { findClusterById } from '@/lib/ingest';
-import { framingNarrative } from '@/lib/intelligence/compare.mjs';
+import { api, newsUnavailable, storyGone } from '@/lib/api.mjs';
+import { findClusterById, isGone } from '@/lib/ingest';
+import { framingNarrative, peekFraming } from '@/lib/intelligence/compare.mjs';
+import { hasAnyModel } from '@/lib/intelligence/llm.mjs';
+import { chargeAnalysis } from '@/lib/intelligence/scope.mjs';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 45;
 
 /** The AI framing narrative for a story, generated on demand and cached. */
-export async function GET(request, { params }) {
+export const GET = api('framing', { limit: 60 }, async (request, { params }) => {
+  const { id } = await params;
   const { searchParams } = new URL(request.url);
-  const cluster = await findClusterById(params.id, searchParams.get('edition') || undefined);
-  if (!cluster) {
-    return NextResponse.json({ error: 'story-not-found' }, { status: 404 });
+  const cluster = await findClusterById(id, searchParams.get('edition') || undefined);
+  if (!cluster) return isGone(id) ? storyGone() : newsUnavailable();
+  let framing = peekFraming(cluster);
+  if (!framing && hasAnyModel() && cluster.sources.length >= 2 && (await chargeAnalysis(request.headers))) {
+    framing = await framingNarrative(cluster).catch(() => null);
   }
-  const framing = await framingNarrative(cluster).catch(() => null);
   return NextResponse.json({ framing });
-}
+});

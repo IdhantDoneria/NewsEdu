@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server';
-import { findClusterById } from '@/lib/ingest';
+import { api, newsUnavailable, storyGone } from '@/lib/api.mjs';
+import { findClusterById, isGone } from '@/lib/ingest';
 import { getIntelForCluster } from '@/lib/intelligence/extract.mjs';
 import { answerStoryQuestion } from '@/lib/intelligence/qa.mjs';
 import { readJsonBounded } from '@/lib/intelligence/http.mjs';
-import { rateLimit } from '@/lib/intelligence/ratelimit.mjs';
 import { recordEvent } from '@/lib/telemetry.mjs';
 import { classifyRequest, refusalFor, recordStrike, chargeChat, chargeWebSearch, webSearchesLeft } from '@/lib/intelligence/scope.mjs';
 import { searchWeb, webSearchEnabled, webOffer, webStoryReply } from '@/lib/intelligence/websearch.mjs';
@@ -11,17 +11,12 @@ import { searchWeb, webSearchEnabled, webOffer, webStoryReply } from '@/lib/inte
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-/** Contextual Q&A scoped to one story cluster. */
-export async function POST(request, { params }) {
-  // Every answer can cost a model call; same non-spoofable client key as /api/chat.
-  const limit = await rateLimit(request.headers, { scope: 'ask', limit: 20, windowSec: 60 });
-  if (limit.limited) {
-    return NextResponse.json(
-      { error: 'rate-limited', message: 'Too many questions. Wait a moment and try again.' },
-      { status: 429, headers: { 'Retry-After': String(limit.retryAfterSec) } }
-    );
-  }
+// Every answer can cost a model call; same non-spoofable client key as /api/chat.
+const LIMIT = { limit: 20, tooMany: 'Too many questions. Wait a moment and try again.' };
 
+/** Contextual Q&A scoped to one story cluster. */
+export const POST = api('ask', LIMIT, async (request, { params }) => {
+  const { id } = await params;
   const t0 = Date.now();
   const read = await readJsonBounded(request, 8 * 1024);
   if (read.error) {
@@ -29,13 +24,8 @@ export async function POST(request, { params }) {
   }
   const body = read.body;
 
-  const cluster = await findClusterById(params.id, body?.edition);
-  if (!cluster) {
-    return NextResponse.json(
-      { error: 'story-not-found', message: 'This story is no longer available.' },
-      { status: 404 }
-    );
-  }
+  const cluster = await findClusterById(id, body?.edition);
+  if (!cluster) return isGone(id) ? storyGone() : newsUnavailable();
 
   const question = typeof body?.question === 'string' ? body.question : '';
 
@@ -97,4 +87,4 @@ export async function POST(request, { params }) {
   });
 
   return NextResponse.json(result);
-}
+});

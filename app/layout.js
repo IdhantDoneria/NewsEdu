@@ -1,6 +1,7 @@
 import './globals.css';
 import localFont from 'next/font/local';
 import ChatLoader from '@/components/ChatLoader';
+import Guard from '@/components/Guard';
 import PwaRegister from '@/components/PwaRegister';
 import AlertsProvider from '@/components/alerts/AlertsProvider';
 
@@ -44,12 +45,14 @@ export const metadata = {
 
 export default function RootLayout({ children }) {
   return (
-    <html lang="en" className={`${playfair.variable} ${sourceSerif.variable} ${inter.variable}`}>
+    <html lang="en" data-scroll-behavior="smooth" className={`${playfair.variable} ${sourceSerif.variable} ${inter.variable}`}>
       <body>
         <AlertsProvider>
           {children}
           <ChatLoader />
-          <PwaRegister />
+          <Guard name="pwa">
+            <PwaRegister />
+          </Guard>
         </AlertsProvider>
       </body>
     </html>

@@ -2,9 +2,12 @@
  *
  * - /_next/static/*: cache-first (hashed, immutable).
  * - Page navigations: network-first, falling back to the last copy of that page,
- *   then to /offline.html.
+ *   then to /offline.html. Tapping a link inside the app never requests the page
+ *   itself, so PwaRegister reports where the reader is and a copy is kept then.
  * - GET /api/news and /api/intel*: network-first with the last response as the
  *   offline fallback, so the front page and story lists still open offline.
+ * A slow network only gives way to a saved copy; with nothing saved the request
+ * is left to finish, however long it takes, and is never cut off.
  * Everything else (chat, briefing POSTs, third-party requests) is left alone.
  *   In particular /api/alerts* is never cached: alerts must be live.
  * - Meridian Alerts: `push` shows the dispatcher's notification, `notificationclick`
@@ -12,19 +15,22 @@
  *   (see docs/alerts-design.md, "Service worker push contract").
  */
 
-const VERSION = 'v1';
+const VERSION = 'v2';
+const SHELL = `meridian-shell-${VERSION}`; // the offline page: never trimmed
 const STATIC = `meridian-static-${VERSION}`;
 const PAGES = `meridian-pages-${VERSION}`;
 const DATA = `meridian-data-${VERSION}`;
 const OFFLINE_URL = '/offline.html';
-const NAV_TIMEOUT_MS = 6000;
-const MAX_ENTRIES = { [PAGES]: 30, [DATA]: 40, [STATIC]: 120 };
+const SLOW_PAGE_MS = 6000;
+const SLOW_DATA_MS = 8000;
+const PAGE_FRESH_MS = 24 * 3600 * 1000; // re-save a page the reader revisits by tapping at most daily
+const MAX_ENTRIES = { [PAGES]: 60, [DATA]: 120, [STATIC]: 120 };
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
-      .open(PAGES)
-      .then((cache) => cache.add(OFFLINE_URL))
+      .open(SHELL)
+      .then((cache) => cache.add(new Request(OFFLINE_URL, { cache: 'reload' })))
       .then(() => self.skipWaiting())
   );
 });
@@ -33,50 +39,78 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
       for (const key of await caches.keys()) {
-        if (!key.endsWith(VERSION)) await caches.delete(key);
+        if (key.startsWith('meridian-') && !key.endsWith(`-${VERSION}`)) await caches.delete(key);
       }
       await self.clients.claim();
     })()
   );
 });
 
-async function trim(name) {
-  const cache = await caches.open(name);
-  const keys = await cache.keys();
-  const extra = keys.length - (MAX_ENTRIES[name] || 50);
-  for (let i = 0; i < extra; i++) await cache.delete(keys[i]);
-}
+/* Storage can be full, blocked or cleared at any moment: neither helper ever throws. */
 
-function fetchWithTimeout(request, ms) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), ms);
-  return fetch(request, { signal: ctrl.signal }).finally(() => clearTimeout(timer));
-}
-
-async function networkFirst(request, cacheName, timeoutMs) {
-  const cache = await caches.open(cacheName);
+async function saved(name, request, options) {
   try {
-    const response = await fetchWithTimeout(request, timeoutMs);
-    if (response.ok) {
-      cache.put(request, response.clone()).then(() => trim(cacheName));
-    }
-    return response;
-  } catch (err) {
-    const hit = await cache.match(request);
-    if (hit) return hit;
-    throw err;
+    return await (await caches.open(name)).match(request, { ignoreVary: true, ...options });
+  } catch {
+    return undefined;
   }
 }
 
-async function cacheFirst(request, cacheName) {
-  const cache = await caches.open(cacheName);
-  const hit = await cache.match(request);
-  if (hit) return hit;
-  const response = await fetch(request);
-  if (response.ok) {
-    cache.put(request, response.clone()).then(() => trim(cacheName));
+async function save(name, request, response) {
+  try {
+    const cache = await caches.open(name);
+    await cache.put(request, response);
+    const keys = await cache.keys();
+    for (const key of keys.slice(0, Math.max(0, keys.length - MAX_ENTRIES[name]))) await cache.delete(key);
+  } catch {
+    /* this copy just is not kept */
   }
-  return response;
+}
+
+/** Resolves once `response` has been stored, when it is a complete page or reply of our own. */
+const keep = (event, name, network) =>
+  event.waitUntil(
+    network.then(
+      (response) => (response.ok && !response.redirected ? save(name, event.request, response.clone()) : undefined),
+      () => {}
+    )
+  );
+
+/** Save a page the reader is on, unless a recent copy exists. */
+async function keepPage(raw) {
+  const url = new URL(raw, self.location.origin);
+  if (url.origin !== self.location.origin) return;
+  const request = new Request(url.origin + url.pathname + url.search);
+  const copy = await saved(PAGES, request, { ignoreSearch: true });
+  if (copy && Date.now() - Date.parse(copy.headers.get('date')) < PAGE_FRESH_MS) return;
+  const response = await fetch(request);
+  if (response.ok && !response.redirected) await save(PAGES, request, response);
+}
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'meridian:page') event.waitUntil(keepPage(event.data.url).catch(() => {}));
+});
+
+async function networkFirst(event, name, slowMs) {
+  const network = fetch(event.request);
+  keep(event, name, network); // registered first, so it clones the body before anyone reads it
+  const isPage = event.request.mode === 'navigate';
+  const copy = (await saved(name, event.request)) || (isPage && (await saved(name, event.request, { ignoreSearch: true })));
+  if (!copy) return network;
+  const answered = network.then(
+    (response) => (response.status >= 500 ? copy : response),
+    () => copy
+  );
+  if (!slowMs) return answered;
+  return Promise.race([answered, new Promise((resolve) => setTimeout(() => resolve(copy), slowMs))]);
+}
+
+async function cacheFirst(event, name) {
+  const hit = await saved(name, event.request);
+  if (hit) return hit;
+  const network = fetch(event.request);
+  keep(event, name, network);
+  return network;
 }
 
 self.addEventListener('fetch', (event) => {
@@ -84,16 +118,18 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/alerts')) return; // live data: straight to the network
+  const path = url.pathname;
 
-  if (url.pathname.startsWith('/_next/static/')) {
-    event.respondWith(cacheFirst(request, STATIC));
+  if (path.startsWith('/_next/static/')) {
+    event.respondWith(cacheFirst(event, STATIC));
   } else if (request.mode === 'navigate') {
     event.respondWith(
-      networkFirst(request, PAGES, NAV_TIMEOUT_MS).catch(() => caches.match(OFFLINE_URL))
+      networkFirst(event, PAGES, SLOW_PAGE_MS).catch(async () => (await saved(SHELL, OFFLINE_URL)) || Response.error())
     );
-  } else if (url.pathname === '/api/news' || url.pathname.startsWith('/api/intel')) {
-    event.respondWith(networkFirst(request, DATA, 8000));
+  } else if (path === '/api/news' || path === '/api/intel' || (path.startsWith('/api/intel/') && path !== '/api/intel/metrics')) {
+    // An AI analysis takes as long as it takes: only a failure falls back to the saved one.
+    const writesAnalysis = path.startsWith('/api/intel/') && !url.searchParams.has('fast');
+    event.respondWith(networkFirst(event, DATA, writesAnalysis ? 0 : SLOW_DATA_MS));
   }
 });
 

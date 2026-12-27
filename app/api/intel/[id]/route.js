@@ -1,9 +1,11 @@
 import { NextResponse } from 'next/server';
-import { findClusterById, clusterSummary } from '@/lib/ingest';
-import { getIntelForCluster, buildFallbackIntel } from '@/lib/intelligence/extract.mjs';
+import { api, newsUnavailable, storyGone } from '@/lib/api.mjs';
+import { findClusterById, clusterSummary, isGone } from '@/lib/ingest';
+import { getIntelForCluster, buildFallbackIntel, needsAnalysis } from '@/lib/intelligence/extract.mjs';
 import { compareSources, peekFraming } from '@/lib/intelligence/compare.mjs';
 import { clusterVersion } from '@/lib/intelligence/cluster.mjs';
 import { hasAnyModel } from '@/lib/intelligence/llm.mjs';
+import { chargeAnalysis } from '@/lib/intelligence/scope.mjs';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -21,41 +23,30 @@ export const maxDuration = 45;
  * The framing narrative is a separate call (/framing); `framingPending` says
  * whether one is worth asking for.
  */
-export async function GET(request, { params }) {
+export const GET = api('intel', { limit: 240 }, async (request, { params }) => {
+  const { id } = await params;
   const { searchParams } = new URL(request.url);
   const editionHint = searchParams.get('edition') || undefined;
   const fast = searchParams.get('fast') === '1';
 
-  const cluster = await findClusterById(params.id, editionHint);
-  if (!cluster) {
-    return NextResponse.json(
-      {
-        error: 'story-not-found',
-        message:
-          'This story is no longer in the live 72-hour window, or the link is invalid.',
-      },
-      { status: 404 }
-    );
-  }
+  const cluster = await findClusterById(id, editionHint);
+  if (!cluster) return isGone(id) ? storyGone() : newsUnavailable();
 
   const version = clusterVersion(cluster);
-  let record;
-  let pending = false;
-  if (fast) {
-    const stored = await getIntelForCluster(cluster, { allowGenerate: false });
-    record =
-      stored ||
-      {
-        version,
-        generatedAt: Date.now(),
-        mode: 'fallback',
-        intel: buildFallbackIntel(cluster),
-      };
-    // An AI analysis is still to come unless the stored one is current and AI-made.
-    pending = hasAnyModel() && !(stored && stored.version === version && stored.mode === 'ai');
-  } else {
-    record = await getIntelForCluster(cluster);
+  const stored = await getIntelForCluster(cluster, { allowGenerate: false });
+  // An AI analysis is still to come unless the stored one is current and AI-made.
+  const pending = fast && hasAnyModel() && !(stored && stored.version === version && stored.mode === 'ai');
+  let record = stored;
+  if (!fast && needsAnalysis(cluster, stored)) {
+    // Generating costs a model call, so it counts against the reader's daily budget.
+    if (!hasAnyModel() || (await chargeAnalysis(request.headers))) record = await getIntelForCluster(cluster);
   }
+  record ||= {
+    version,
+    generatedAt: Date.now(),
+    mode: 'fallback',
+    intel: buildFallbackIntel(cluster),
+  };
 
   const framing = peekFraming(cluster);
   const comparison = compareSources(cluster);
@@ -84,8 +75,9 @@ export async function GET(request, { params }) {
       ...record.intel,
     },
     pending,
+    aiConfigured: hasAnyModel(),
     comparison,
     framing,
     framingPending: !framing && hasAnyModel() && cluster.sources.length >= 2,
   });
-}
+});

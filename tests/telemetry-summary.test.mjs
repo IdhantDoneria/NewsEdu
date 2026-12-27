@@ -7,7 +7,6 @@ import {
   percentile,
   validateFeedback,
   tokenMatches,
-  isRateLimited,
   scrub,
   sanitizeData,
   TELEMETRY_KEY,
@@ -146,14 +145,4 @@ test('tokenMatches compares in constant time and rejects empty values', () => {
   assert.equal(tokenMatches('secret', ''), false);
   assert.equal(tokenMatches(undefined, 'secret'), false);
   assert.equal(tokenMatches('a'.repeat(1000), 'secret'), false);
-});
-
-test('isRateLimited allows the limit per minute per IP and resets next minute', async () => {
-  const now = Date.UTC(2026, 9, 29, 12, 0, 5);
-  for (let i = 0; i < 3; i++) assert.equal(await isRateLimited('1.2.3.4', { limit: 3, now }), false);
-  assert.equal(await isRateLimited('1.2.3.4', { limit: 3, now }), true);
-  assert.equal(await isRateLimited('5.6.7.8', { limit: 3, now }), false); // other IP unaffected
-  assert.equal(await isRateLimited('1.2.3.4', { limit: 3, now: now + 60_000 }), false); // next window
-  // the raw address is never part of a stored key
-  for (const k of globalThis.__meridianKv.map.keys()) assert.ok(!k.includes('1.2.3.4'), k);
 });

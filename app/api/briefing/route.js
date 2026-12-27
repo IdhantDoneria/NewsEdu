@@ -1,10 +1,11 @@
 import { NextResponse } from 'next/server';
+import { api, newsUnavailable } from '@/lib/api.mjs';
 import { getEditionClusters } from '@/lib/ingest';
 import { getIntelForCluster, buildFallbackIntel } from '@/lib/intelligence/extract.mjs';
 import { clusterVersion } from '@/lib/intelligence/cluster.mjs';
 import { keepAlive } from '@/lib/keepalive.mjs';
 import { composeBriefing } from '@/lib/intelligence/briefing.mjs';
-import { readJsonBounded } from '@/lib/intelligence/http.mjs';
+import { asNumber, asTextList, readJsonBounded } from '@/lib/intelligence/http.mjs';
 import { matchFollowedCluster } from '@/lib/intelligence/identity.mjs';
 import { noteClustersFirstSeen } from '@/lib/intelligence/changes.mjs';
 import { topicById } from '@/lib/intelligence/topics.mjs';
@@ -17,13 +18,15 @@ const MAX_INTERESTS = 18;
 const MAX_SHOWN = 80; // 48 h of briefed ids; the client prunes, this bounds a hostile payload
 // Cap on background intelligence generation per briefing request (AI cost bound).
 const INTEL_BUDGET = 6;
+const WARM_EVERY_MS = 60_000;
+let lastWarm = 0;
 
 /**
  * Personalized Daily Intelligence Briefing.
  * The client POSTs its locally-held profile (interests, follows with
  * snapshots).
  */
-export async function POST(request) {
+export const POST = api('briefing', { limit: 30 }, async (request) => {
   const read = await readJsonBounded(request);
   if (read.error === 'payload-too-large') {
     return NextResponse.json({ error: read.error }, { status: read.status });
@@ -31,21 +34,17 @@ export async function POST(request) {
   const body = read.body || {}; // malformed JSON degrades to the new-user state
 
   const profile = {
-    interests: (Array.isArray(body?.interests) ? body.interests : [])
-      .map(String)
-      .slice(0, MAX_INTERESTS),
+    interests: asTextList(body?.interests, { max: MAX_INTERESTS, len: 64 }),
     follows: (Array.isArray(body?.follows) ? body.follows : [])
-      .filter((f) => f && typeof f.clusterId === 'string')
+      .filter((f) => typeof f?.clusterId === 'string' && f.clusterId.length <= 64)
+      .slice(0, MAX_FOLLOWS)
       .map((f) => ({
         clusterId: f.clusterId,
         snapshot: {
-          articleIds: Array.isArray(f.snapshot?.articleIds)
-            ? f.snapshot.articleIds.map(String).slice(0, 100)
-            : [],
-          lastSeenAt: Number(f.snapshot?.lastSeenAt) || 0,
+          articleIds: asTextList(f.snapshot?.articleIds, { max: 100, len: 64 }),
+          lastSeenAt: asNumber(f.snapshot?.lastSeenAt),
         },
-      }))
-      .slice(0, MAX_FOLLOWS),
+      })),
     weights: body?.weights,
     interestWeights: sanitizeWeights(body?.interestWeights),
     shown: sanitizeShown(body?.shown),
@@ -56,6 +55,7 @@ export async function POST(request) {
     getEditionClusters('finance'),
   ]);
   const clusters = [...geo.clusters, ...fin.clusters];
+  if (clusters.length === 0) return newsUnavailable();
   const now = Date.now();
   noteClustersFirstSeen(clusters, now);
 
@@ -95,19 +95,22 @@ export async function POST(request) {
       if (!fresh && priority.includes(c)) toWarm.push(c);
     })
   );
-  keepAlive(Promise.allSettled(toWarm.map((c) => getIntelForCluster(c))));
+  if (toWarm.length && now - lastWarm > WARM_EVERY_MS) {
+    lastWarm = now;
+    keepAlive(Promise.allSettled(toWarm.map((c) => getIntelForCluster(c))));
+  }
 
   const briefing = composeBriefing(clusters, intelByCluster, profile, { now });
   return NextResponse.json(briefing);
-}
+});
 
 /** { topicId: weight } with known topics only, weights clamped to 0-1. */
 function sanitizeWeights(raw) {
   const out = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   for (const [id, w] of Object.entries(raw).slice(0, MAX_INTERESTS * 2)) {
-    const n = Number(w);
-    if (topicById(id) && Number.isFinite(n) && n > 0) out[id] = Math.min(1, n);
+    const n = asNumber(w);
+    if (n > 0 && topicById(id)) out[id] = Math.min(1, n);
   }
   return out;
 }
@@ -121,7 +124,7 @@ function sanitizeShown(raw) {
     .slice(0, MAX_SHOWN)
     .map((s) => ({
       id: s.id,
-      at: Number(s.at) || 0,
-      articleIds: Array.isArray(s.articleIds) ? s.articleIds.map(String).slice(0, 12) : [],
+      at: asNumber(s.at),
+      articleIds: asTextList(s.articleIds, { max: 12, len: 64 }),
     }));
 }

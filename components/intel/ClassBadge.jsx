@@ -20,7 +20,7 @@ const TITLES = {
 
 /** Small classification chip used across intelligence surfaces. */
 export default function ClassBadge({ kind, uncertainty }) {
-  const k = LABELS[kind] ? kind : 'ANALYSIS';
+  const k = Object.hasOwn(LABELS, kind) ? kind : 'ANALYSIS';
   return (
     <span className={`class-badge cb-${k.toLowerCase().replace(' ', '-')}`} title={TITLES[k]}>
       {LABELS[k]}

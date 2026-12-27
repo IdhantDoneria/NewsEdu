@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { api } from '@/lib/api.mjs';
 import { getEditionClusters, clusterSummary } from '@/lib/ingest';
 import { warmIntel } from '@/lib/intelligence/extract.mjs';
 import { keepAlive } from '@/lib/keepalive.mjs';
@@ -10,7 +11,7 @@ const WARM_EVERY_MS = 60_000;
 const lastWarm = new Map(); // edition -> timestamp
 
 /** Cluster (story) list for an edition — powers story links and list views. */
-export async function GET(request) {
+export const GET = api('intel-list', { limit: 120 }, async (request) => {
   const { searchParams } = new URL(request.url);
   const edition = searchParams.get('edition') === 'finance' ? 'finance' : 'geopolitics';
 
@@ -29,6 +30,6 @@ export async function GET(request) {
       generatedAt,
       clusters: clusters.map((c) => ({ ...clusterSummary(c), topics: c.topics || [] })),
     },
-    { headers: { 'Cache-Control': 's-maxage=300, stale-while-revalidate=600' } }
+    { headers: { 'Cache-Control': clusters.length ? 's-maxage=300, stale-while-revalidate=600' : 'no-store' } }
   );
-}
+});

@@ -129,8 +129,8 @@ test('fetchSourceFeed applies stripSource, noSummary and maxItems (Google News s
 });
 
 test('fetchFeed survives feeds with >1000 entity references', async () => {
-  const items = Array.from({ length: 1200 }, (_, i) => ({ title: `AT&amp;T story ${i}`, link: `https://x.com/${i}` }));
+  const items = Array.from({ length: 140 }, (_, i) => ({ title: `AT&amp;T story ${i}${' &amp; more'.repeat(20)}`, link: `https://x.com/${i}` }));
   const out = await fetchFeed('https://x.com/feed', { fetchImpl: async () => xmlResponse(rss(items)) });
-  assert.equal(out.length, 1200);
-  assert.equal(out[0].title, 'AT&T story 0');
+  assert.equal(out.length, 140);
+  assert.equal(out[0].title, `AT&T story 0${' & more'.repeat(20)}`);
 });

@@ -3,6 +3,7 @@
 import dynamic from 'next/dynamic';
 import { useEffect, useRef, useState } from 'react';
 
+import Guard from '../Guard';
 import { useAlerts } from './AlertsContext';
 import { BellIcon, CloseIcon } from './icons';
 
@@ -76,5 +77,9 @@ function BellInner({ a }) {
 /** The bell for a page's top bar. Renders nothing outside <AlertsProvider>. */
 export default function Bell() {
   const a = useAlerts();
-  return a ? <BellInner a={a} /> : null;
+  return a ? (
+    <Guard name="alerts-bell">
+      <BellInner a={a} />
+    </Guard>
+  ) : null;
 }

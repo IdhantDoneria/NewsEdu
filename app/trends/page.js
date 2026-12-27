@@ -37,8 +37,9 @@ function Empty({ trends }) {
 }
 
 export default async function Page({ searchParams }) {
-  const edition = searchParams?.edition === 'finance' ? 'finance' : 'geopolitics';
-  const asked = Number(searchParams?.days);
+  const query = await searchParams;
+  const edition = query.edition === 'finance' ? 'finance' : 'geopolitics';
+  const asked = Number(query.days);
   const days = RANGES.includes(asked) ? asked : 7;
   const trends = await readTrends(edition, days);
   const empty = trends.snapshots === 0;

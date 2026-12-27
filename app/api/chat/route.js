@@ -1,11 +1,11 @@
 import { NextResponse } from 'next/server';
+import { api } from '@/lib/api.mjs';
 import { getEditionBrief } from '@/lib/ingest';
 import { answerChat } from '@/lib/intelligence/chat.mjs';
-import { readJsonBounded } from '@/lib/intelligence/http.mjs';
+import { asText, readJsonBounded } from '@/lib/intelligence/http.mjs';
 import { cacheKey, withCache } from '@/lib/intelligence/chatcache.mjs';
 import { cleanIncomingMemory } from '@/lib/intelligence/memory.mjs';
 import { detectMarkets, isMarketKey, marketSources } from '@/lib/intelligence/marketsctx.mjs';
-import { rateLimit } from '@/lib/intelligence/ratelimit.mjs';
 import { getMarketContext, getAssetQuotes } from '@/lib/markets.mjs';
 import { wantsMarketImpact, asksForDecision, pickAssets, assetSource, marketDataStrip } from '@/lib/intelligence/impact.mjs';
 import { hasGeminiKey } from '@/lib/intelligence/ai.mjs';
@@ -30,12 +30,12 @@ export const maxDuration = 45; // chat chain deadline is 25 s; the rest is retri
 // Each request can cost a model call: 20 per minute per client address. The
 // address comes from headers the client cannot set (see ratelimit.mjs) and the
 // counter is shared across instances when KV is configured.
-const LIMIT = { scope: 'chat', limit: 20, windowSec: 60 };
+const LIMIT = { limit: 20, tooMany: 'Too many questions. Wait a moment and try again.' };
 
 /** Which providers are configured (booleans only; never the keys). */
-export async function GET() {
-  return NextResponse.json({ gemini: hasGeminiKey(), openrouter: hasOpenRouterKey() });
-}
+export const GET = api('chat-config', { limit: 60 }, async () =>
+  NextResponse.json({ gemini: hasGeminiKey(), openrouter: hasOpenRouterKey() })
+);
 
 /** One telemetry event per answer; never the question or answer text. */
 function track(result, { edition, cached, ms, sources }) {
@@ -59,16 +59,8 @@ function track(result, { edition, cached, ms, sources }) {
 }
 
 /** Site-wide news chat, grounded in the current edition's ranked articles. */
-export async function POST(request) {
+export const POST = api('chat', LIMIT, async (request) => {
   const t0 = Date.now();
-  const limit = await rateLimit(request.headers, LIMIT);
-  if (limit.limited) {
-    return NextResponse.json(
-      { error: 'rate-limited', message: 'Too many questions. Wait a moment and try again.' },
-      { status: 429, headers: { 'Retry-After': String(limit.retryAfterSec) } }
-    );
-  }
-
   const read = await readJsonBounded(request, 16 * 1024);
   if (read.error) {
     return NextResponse.json({ error: read.error }, { status: read.status });
@@ -99,7 +91,7 @@ export async function POST(request) {
   const scope = classifyRequest(question, { history, storyScoped: Boolean(body.storyId) });
   if (scope.verdict === 'out' || scope.verdict === 'canned') {
     if (scope.verdict === 'out') void recordStrike(request.headers);
-    recordEvent('scope', { verdict: scope.verdict, category: scope.category, edition: body.edition || 'geopolitics' });
+    recordEvent('scope', { verdict: scope.verdict, category: scope.category, edition: asText(body.edition, 16) || 'geopolitics' });
     return NextResponse.json({
       ...refusalFor(scope.category),
       citations: [],
@@ -159,7 +151,7 @@ export async function POST(request) {
   let assetPinned = [];
   if (impactOn) {
     const history_ = Array.isArray(body.history) ? body.history : [];
-    const priorText = history_.filter((t) => t?.role === 'user').slice(-2).map((t) => String(t.text || '').slice(0, 200)).join(' ');
+    const priorText = history_.filter((t) => t?.role === 'user').slice(-2).map((t) => asText(t.text, 200)).join(' ');
     const pairs = await getAssetQuotes(pickAssets(body.message, { priorText })).catch(() => []);
     assetPinned = pairs.map(([asset, quote]) => assetSource(asset, quote)).filter(Boolean);
     impact = { decision: asksForDecision(body.message), marketData: marketDataStrip(pairs) };
@@ -208,7 +200,7 @@ export async function POST(request) {
   const result = cached ? { ...value, memoryUpdates: { add: [], drop: [] } } : value;
   track(result, { edition, cached, ms: Date.now() - t0, sources: sourcesSeen });
   return NextResponse.json(await decorate(result, { request, question: body.message, edition, count: brief.articles.length, cached }));
-}
+});
 
 /** Adds the web-search offer (and strikes a model-detected off-topic question). */
 async function decorate(result, { request, question, edition, count, cached }) {

@@ -1,13 +1,16 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 
 import PageChrome from './intel/PageChrome';
 import styles from './Briefing.module.css';
 import ClassBadge from './intel/ClassBadge';
 import { TOPICS } from '@/lib/intelligence/topics.mjs';
+import { getJson } from '@/lib/client/http';
+import { remember, remembered } from '@/lib/client/visit';
 import { speakable, useSpeech } from '@/lib/client/speech';
+import { cleanBriefing } from '@/lib/personal/saved.mjs';
 import {
   loadProfile,
   toggleInterest,
@@ -17,6 +20,7 @@ import {
 } from '@/lib/client/userState';
 
 function timeAgo(ts) {
+  if (!Number.isFinite(ts)) return 'recently';
   const mins = Math.floor((Date.now() - ts) / 60000);
   if (mins < 60) return `${Math.max(1, mins)}m ago`;
   const hrs = Math.floor(mins / 60);
@@ -25,6 +29,7 @@ function timeAgo(ts) {
 }
 
 const LAST_KEY = 'meridian.briefing.last.v1';
+const KEEP_MS = 30 * 60_000; // how long a briefing stays the one being read
 
 function saveLastBriefing(briefing) {
   try {
@@ -37,7 +42,8 @@ function saveLastBriefing(briefing) {
 function loadLastBriefing() {
   try {
     const saved = JSON.parse(window.localStorage.getItem(LAST_KEY) || 'null');
-    return saved?.briefing?.essential ? saved : null;
+    const briefing = cleanBriefing(saved?.briefing);
+    return briefing?.essential.length ? { at: Number(saved.at) || 0, briefing } : null;
   } catch {
     return null;
   }
@@ -198,31 +204,32 @@ function BriefingItem({ item, rank }) {
 
 export default function Briefing() {
   const [interests, setInterests] = useState([]);
-  const [briefing, setBriefing] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [briefing, setBriefing] = useState(() => remembered('briefing', KEEP_MS) || null);
+  const [loading, setLoading] = useState(!briefing);
   const [error, setError] = useState(null);
   const [hydrated, setHydrated] = useState(false);
   const [offlineCopy, setOfflineCopy] = useState(null); // { at } when showing a saved copy
 
+  const request = useRef(0);
   const load = useCallback(async () => {
+    const mine = ++request.current;
     setLoading(true);
     setError(null);
     setOfflineCopy(null);
     try {
-      const res = await fetch('/api/briefing', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(briefingPayload()),
-      });
-      if (!res.ok) throw new Error(`API ${res.status}`);
-      const json = await res.json();
-      setBriefing(json);
-      saveLastBriefing(json);
+      const next = cleanBriefing(await getJson('/api/briefing', { body: briefingPayload() }));
+      if (mine !== request.current) return;
+      if (!next) throw new Error('The briefing could not be composed right now.');
+      setBriefing(next);
+      if (next.essential.length) {
+        saveLastBriefing(next);
+        remember('briefing', next);
+      }
       // Remember everything this briefing showed so tomorrow's does not repeat it
       // (the server still re-includes a story that has materially changed).
-      recordShown([...(json.essential || []), ...(json.developing || []), ...(json.understand || []), ...(json.watch || [])]);
+      recordShown([...next.essential, ...next.developing, ...next.understand, ...next.watch]);
       // Briefed stories count as consumed for Weekly Recall.
-      for (const item of (json.essential || []).slice(0, 3)) {
+      for (const item of next.essential.slice(0, 3)) {
         recordHistory({
           clusterId: item.clusterId,
           title: item.title,
@@ -231,6 +238,7 @@ export default function Briefing() {
         });
       }
     } catch (err) {
+      if (mine !== request.current) return;
       // Offline or the wire is down: fall back to the last briefing saved here.
       const saved = loadLastBriefing();
       if (saved) {
@@ -239,9 +247,8 @@ export default function Briefing() {
       } else {
         setError(err.message);
       }
-    } finally {
-      setLoading(false);
     }
+    setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -249,8 +256,18 @@ export default function Briefing() {
     setHydrated(true);
   }, []);
 
+  // Every story a briefing shows counts as read, so composing again on the way
+  // back from one of them, or after a reload, would swap the list for other
+  // stories. For half an hour it stays the same unless the reader asks.
   useEffect(() => {
-    if (hydrated) load();
+    if (!hydrated || remembered('briefing', KEEP_MS)) return;
+    const saved = loadLastBriefing();
+    if (saved && Math.abs(Date.now() - saved.at) < KEEP_MS) {
+      setBriefing(saved.briefing);
+      setLoading(false);
+    } else {
+      load();
+    }
   }, [hydrated, load]);
 
   const onToggle = useCallback((id) => {
@@ -266,7 +283,7 @@ export default function Briefing() {
       {!loading && (
         <div className="brief-refresh-row">
           <button className="refresh-btn" onClick={load}>
-            Recompose briefing
+            {error ? 'Try again' : 'Recompose briefing'}
           </button>
           {briefing?.interestsUsed?.length > 0 && (
             <span className="meta">weighted for: {briefing.interestsUsed.join(', ')}</span>
@@ -292,7 +309,9 @@ export default function Briefing() {
           Composing your briefing…
         </div>
       ) : error ? (
-        <div className="state-box">The wire is unreachable ({error}). Reload to retry.</div>
+        <div className="state-box" role="alert">
+          <p>{error}</p>
+        </div>
       ) : !briefing || briefing.essential.length === 0 ? (
         <div className="state-box">
           No stories cleared the noise floor right now. Check back shortly.
