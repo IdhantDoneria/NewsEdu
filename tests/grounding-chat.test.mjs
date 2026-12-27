@@ -128,6 +128,17 @@ test('uncited numbers must exist in the sources unless the answer is background'
   assert.equal(bg.total, 0);
 });
 
+test('next year is a word, not a figure: it stays when uncited, and must be in the article when cited', async () => {
+  const year = new Date().getUTCFullYear();
+  model({
+    answer: `Cuts could follow in ${year + 1}. They could also wait until ${year + 4}. The rate stays at 4.5% until ${year + 1} [S1].`,
+    claims: [{ ref: 'S1', quote: 'kept its benchmark rate unchanged on Thursday' }],
+    usedBackgroundKnowledge: false,
+  });
+  const r = await ask('Will the central bank cut interest rates?');
+  assert.equal(r.answer, `Cuts could follow in ${year + 1}.`);
+});
+
 test('bullets keep their structure and each cited line is checked on its own', () => {
   const claims = parseClaims([
     { ref: 'S1', quote: 'holds interest rates at 4.5%' },

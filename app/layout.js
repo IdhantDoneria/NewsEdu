@@ -3,6 +3,7 @@ import localFont from 'next/font/local';
 import ChatLoader from '@/components/ChatLoader';
 import Guard from '@/components/Guard';
 import PwaRegister from '@/components/PwaRegister';
+import StuckNote from '@/components/StuckNote';
 import AlertsProvider from '@/components/alerts/AlertsProvider';
 
 // Self-hosted variable fonts (Latin subset) committed to the repo, so the build
@@ -54,6 +55,7 @@ export default function RootLayout({ children }) {
             <PwaRegister />
           </Guard>
         </AlertsProvider>
+        <StuckNote />
       </body>
     </html>
   );

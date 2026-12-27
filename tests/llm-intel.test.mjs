@@ -175,8 +175,8 @@ test('warmIntel is budgeted, skips cached stories and does nothing without a mod
 /** Run `fn` with a store that is shared by all servers; `anotherServer()` forgets what this one holds. */
 async function withSharedStore(fn) {
   const store = {
-    map: new Map(), reads: 0, writes: 0, down: false,
-    async get(k) { this.reads++; if (this.down) throw new Error('down'); return structuredClone(this.map.get(k)) ?? null; },
+    map: new Map(), asked: new Set(), reads: 0, writes: 0, down: false,
+    async get(k) { this.reads++; this.asked.add(k); if (this.down) throw new Error('down'); return structuredClone(this.map.get(k)) ?? null; },
     async set(k, v) { this.writes++; if (this.down) throw new Error('down'); this.map.set(k, structuredClone(v)); },
     async delete(k) { this.map.delete(k); },
   };
@@ -228,18 +228,27 @@ test('so is the comparison of outlets', () =>
     assert.equal(calls, 1);
   }));
 
-test('an analysis no server has is looked for once a minute, not on every request', () =>
+test('an analysis no server has is not looked for on every request, but always before a model is asked', () =>
   withSharedStore(async ({ store }) => {
     const c = story('Omicron');
     mock.timers.enable({ apis: ['Date'], now: NOW });
     try {
       await Promise.all(Array.from({ length: 50 }, () => getIntelForCluster(c, { allowGenerate: false })));
       assert.equal(store.reads, 1);
-      mock.timers.setTime(NOW + 61_000);
+      mock.timers.setTime(NOW + 9 * 60_000);
       await getIntelForCluster(c, { allowGenerate: false });
-      assert.equal(store.reads, 2);
+      assert.equal(store.reads, 1);
       await getIntelForCluster(story('Pi'), { allowGenerate: false, lookUp: false });
-      assert.equal(store.reads, 2, 'a long list reads memory only');
+      assert.equal(store.reads, 1, 'a long list reads memory only');
+
+      // Meanwhile another server wrote it: found in time, no second model call.
+      const theirs = { clusterId: c.id, version: clusterVersion(c), mode: 'ai', intel: {} };
+      await store.set([...store.asked][0], { v: { ...theirs }, exp: 0 });
+      let calls = 0;
+      models(async () => (calls++, goodReply(c)));
+      assert.equal((await getIntelForCluster(c)).mode, 'ai');
+      assert.equal(store.reads, 2);
+      assert.equal(calls, 0);
     } finally {
       mock.timers.reset();
     }

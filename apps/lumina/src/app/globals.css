@@ -94,6 +94,30 @@ html {
   }
 }
 
+/* Shown without scripts, because they did not run (components/StuckNote.tsx). */
+.stuck-note {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 50;
+  padding: 10px 16px;
+  background: var(--fg);
+  color: var(--bg);
+  font-size: 14px;
+  text-align: center;
+  visibility: hidden;
+  animation: stuck-note 1ms 15s forwards;
+}
+.stuck-note a {
+  text-decoration: underline;
+}
+@keyframes stuck-note {
+  to {
+    visibility: visible;
+  }
+}
+
 /* code block syntax tokens */
 .tok-k { color: #8450ad; }
 .tok-s { color: #33714a; }

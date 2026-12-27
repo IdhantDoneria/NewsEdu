@@ -2283,7 +2283,12 @@ a.chat-cite:hover { background: var(--accent); color: var(--paper-raised); }
 .install-chip button:first-child:hover { background: var(--ink); color: var(--paper-raised); }
 .install-chip button + button { padding: 9px 10px; color: var(--ink-faint); border-left: 1px solid var(--rule); }
 @media (max-width: 640px) { .install-chip { left: 12px; bottom: 12px; } }
-@media print { .install-chip, .offline-bar { display: none; } }
+@media print { .install-chip, .offline-bar, .stuck-note { display: none; } }
+
+/* shown without scripts, because they did not run (components/StuckNote.jsx) */
+.stuck-note { position: fixed; left: 0; right: 0; bottom: 0; z-index: 200; padding: 10px 14px; text-align: center; background: var(--ink); color: var(--paper-raised); font: 600 0.8rem/1.5 var(--sans); visibility: hidden; animation: stuck-note 1ms 15s forwards; }
+.stuck-note a { color: inherit; }
+@keyframes stuck-note { to { visibility: visible; } }
 
 /* read aloud */
 .listen-bar { display: flex; align-items: center; gap: 8px; margin: 0 0 16px; font-family: var(--sans); }
