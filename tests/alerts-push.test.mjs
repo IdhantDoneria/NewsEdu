@@ -170,6 +170,7 @@ test('sendPush posts an encrypted body with VAPID, TTL and urgency, and classifi
   assert.deepEqual(ok, { ok: true, status: 201, gone: false });
   assert.equal(seen.url, FCM);
   assert.equal(seen.init.method, 'POST');
+  assert.equal(seen.init.cache, 'no-store');
   assert.equal(seen.init.headers['Content-Encoding'], 'aes128gcm');
   assert.equal(seen.init.headers.TTL, '120');
   assert.equal(seen.init.headers.Urgency, 'high');
