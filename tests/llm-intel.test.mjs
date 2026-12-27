@@ -1,12 +1,15 @@
-/** Story intelligence generation: sticky-fallback recovery, warmIntel, in-flight sharing. */
+/** Story intelligence generation: sticky-fallback recovery, warmIntel, sharing in flight and between servers. */
 
-import test, { afterEach } from 'node:test';
+import test, { afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { getIntelForCluster, warmIntel, retryDue, needsAnalysis } from '../lib/intelligence/extract.mjs';
-import { getStored, putStored } from '../lib/intelligence/store.mjs';
-import { clusterArticles } from '../lib/intelligence/cluster.mjs';
+import { framingNarrative, findFraming } from '../lib/intelligence/compare.mjs';
+import { getStored, putStored, _resetStored } from '../lib/intelligence/store.mjs';
+import { clusterArticles, clusterVersion } from '../lib/intelligence/cluster.mjs';
 import { setTestModels, resetLlmState } from '../lib/intelligence/llm.mjs';
+import { resetKvHealth, setTestRuntimeCache } from '../lib/store/kv.mjs';
+import { trackBackground } from './helpers/background.mjs';
 
 delete process.env.GEMINI_API_KEY;
 delete process.env.GOOGLE_API_KEY;
@@ -165,4 +168,129 @@ test('warmIntel is budgeted, skips cached stories and does nothing without a mod
   const fresh = story('Mu');
   const r3 = await warmIntel([fresh], { budgetMs: 0 });
   assert.equal(r3.attempted, 0);
+});
+
+/* ------------------------------ several servers ----------------------------- */
+
+/** Run `fn` with a store that is shared by all servers; `anotherServer()` forgets what this one holds. */
+async function withSharedStore(fn) {
+  const store = {
+    map: new Map(), reads: 0, writes: 0, down: false,
+    async get(k) { this.reads++; if (this.down) throw new Error('down'); return structuredClone(this.map.get(k)) ?? null; },
+    async set(k, v) { this.writes++; if (this.down) throw new Error('down'); this.map.set(k, structuredClone(v)); },
+    async delete(k) { this.map.delete(k); },
+  };
+  const background = trackBackground();
+  setTestRuntimeCache(store);
+  resetKvHealth();
+  _resetStored();
+  const anotherServer = async () => {
+    await background.done();
+    _resetStored();
+  };
+  try {
+    await fn({ store, anotherServer });
+  } finally {
+    await background.done();
+    background.stop();
+    setTestRuntimeCache(null);
+    resetKvHealth();
+    _resetStored();
+  }
+}
+
+test('an analysis is written once for all servers', () =>
+  withSharedStore(async ({ store, anotherServer }) => {
+    const c = story('Nu');
+    let calls = 0;
+    models(async () => (calls++, goodReply(c)));
+    const written = await getIntelForCluster(c);
+    await anotherServer();
+    const read = await getIntelForCluster(c, { allowGenerate: false });
+    assert.equal(read.mode, 'ai');
+    assert.deepEqual(read.intel, written.intel);
+    assert.deepEqual(await warmIntel([c]), { attempted: 0, generated: 0, failed: 0, skipped: 1 });
+    await getIntelForCluster(c);
+    assert.equal(calls, 1);
+    assert.equal(store.writes, 1);
+  }));
+
+test('so is the comparison of outlets', () =>
+  withSharedStore(async ({ anotherServer }) => {
+    const c = { ...story('Xi'), sources: ['BBC World', 'Reuters'] };
+    let calls = 0;
+    models(async () => (calls++, { agreement: 'Both report the vote.', differences: ['One leads with the margin.'] }));
+    assert.equal(await findFraming(c), null);
+    const written = await framingNarrative(c);
+    await anotherServer();
+    assert.deepEqual(await findFraming(c), written);
+    assert.deepEqual(await framingNarrative(c), written);
+    assert.equal(calls, 1);
+  }));
+
+test('an analysis no server has is looked for once a minute, not on every request', () =>
+  withSharedStore(async ({ store }) => {
+    const c = story('Omicron');
+    mock.timers.enable({ apis: ['Date'], now: NOW });
+    try {
+      await Promise.all(Array.from({ length: 50 }, () => getIntelForCluster(c, { allowGenerate: false })));
+      assert.equal(store.reads, 1);
+      mock.timers.setTime(NOW + 61_000);
+      await getIntelForCluster(c, { allowGenerate: false });
+      assert.equal(store.reads, 2);
+      await getIntelForCluster(story('Pi'), { allowGenerate: false, lookUp: false });
+      assert.equal(store.reads, 2, 'a long list reads memory only');
+    } finally {
+      mock.timers.reset();
+    }
+  }));
+
+test('the analysis of an earlier version is served until there is a new one, and remembered by it', () =>
+  withSharedStore(async ({ anotherServer }) => {
+    const c = story('Rho');
+    models(async () => goodReply(c));
+    const before = await getIntelForCluster(c);
+    await anotherServer();
+    const grown = { ...c, articleIds: [...c.articleIds, 'later'] };
+    assert.equal((await getIntelForCluster(grown, { allowGenerate: false })).version, before.version);
+    assert.equal(needsAnalysis(grown), true);
+    const after = await getIntelForCluster(grown);
+    assert.equal(after.version, clusterVersion(grown));
+    assert.equal(after.previous.version, before.version);
+  }));
+
+test('a shared store that is down, or holds junk, costs a model call and nothing else', () =>
+  withSharedStore(async ({ store, anotherServer }) => {
+    store.down = true;
+    const c = story('Sigma');
+    models(async () => goodReply(c));
+    assert.equal((await getIntelForCluster(c)).mode, 'ai');
+    store.down = false;
+    for (const junk of [null, 5, 'x', [], {}, { version: 5 }]) {
+      await anotherServer();
+      resetKvHealth();
+      store.get = async () => ({ v: junk, exp: 0 });
+      assert.equal((await getIntelForCluster(c)).mode, 'ai', JSON.stringify(junk));
+    }
+  }));
+
+test('background work stays off the paid provider and never stands in a reader\'s way', async () => {
+  const c = story('Tau');
+  const paid = [];
+  setTestModels([
+    { provider: 'gemini', model: 'free', call: async () => { await new Promise((r) => setTimeout(r, 20)); throw new Error('429 quota'); } },
+    { provider: 'openrouter', model: 'paid', call: async () => (paid.push(1), goodReply(c)) },
+  ]);
+  assert.equal((await warmIntel([c])).failed, 1);
+  assert.equal(paid.length, 0);
+  assert.equal(getStored(`intel:${c.id}`), null, 'no mark that would make the first reader wait for a retry');
+
+  resetLlmState();
+  const warm = warmIntel([c]);
+  await new Promise((r) => setTimeout(r, 5));
+  const [reader, another] = await Promise.all([getIntelForCluster(c), getIntelForCluster(c)]);
+  assert.equal(reader.mode, 'ai');
+  assert.equal(another, reader);
+  assert.equal(paid.length, 1);
+  await warm;
 });
