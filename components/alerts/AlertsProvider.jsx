@@ -4,6 +4,7 @@ import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 
+import Guard from '../Guard';
 import { AlertsContext } from './AlertsContext';
 import {
   ALERTS_EVENT,
@@ -86,8 +87,9 @@ export default function AlertsProvider({ children }) {
 
     const onChange = () => setState(loadState());
     const onVisible = () => setPermission(getPermission());
+    const onProfile = () => setInterests(readerInterests());
     window.addEventListener(ALERTS_EVENT, onChange);
-    window.addEventListener('meridian:profile', () => setInterests(readerInterests()));
+    window.addEventListener('meridian:profile', onProfile);
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onVisible);
 
@@ -115,6 +117,7 @@ export default function AlertsProvider({ children }) {
     return () => {
       controller.current?.stop();
       window.removeEventListener(ALERTS_EVENT, onChange);
+      window.removeEventListener('meridian:profile', onProfile);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
       window.removeEventListener('pointerdown', activity);
@@ -330,17 +333,22 @@ export default function AlertsProvider({ children }) {
     <AlertsContext.Provider value={value}>
       {children}
       {toast && (
-        <AlertToast
-          key={toast.id}
-          alert={toast}
-          onClose={() => setToast(null)}
-          onOpen={() => {
-            openAlert(toast);
-            setToast(null);
-          }}
-        />
+        <Guard key={toast.id} name="alert-toast" onError={() => setToast(null)}>
+          <AlertToast
+            alert={toast}
+            onClose={() => setToast(null)}
+            onOpen={() => {
+              openAlert(toast);
+              setToast(null);
+            }}
+          />
+        </Guard>
       )}
-      {onboardingOpen && <AlertsOnboarding />}
+      {onboardingOpen && (
+        <Guard name="alerts-setup" onError={closeOnboarding}>
+          <AlertsOnboarding />
+        </Guard>
+      )}
     </AlertsContext.Provider>
   );
 }

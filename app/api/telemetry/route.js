@@ -1,11 +1,12 @@
 import { NextResponse } from 'next/server';
+import { api } from '@/lib/api.mjs';
 import { kvRange, kvDriver } from '@/lib/store/kv.mjs';
 import { readJsonBounded } from '@/lib/intelligence/http.mjs';
 import {
   recordEvent,
   summarizeEvents,
   validateFeedback,
-  isRateLimited,
+  RATE_LIMIT_PER_MIN,
   tokenMatches,
   TELEMETRY_KEY,
   MAX_EVENTS,
@@ -14,17 +15,8 @@ import {
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-function clientIp(request) {
-  // The last hop is the one appended by our own proxy; earlier ones are client-controlled.
-  const fwd = (request.headers.get('x-forwarded-for') || '').split(',').pop().trim();
-  return request.headers.get('x-real-ip') || fwd || 'local';
-}
-
 /** Reader feedback (thumbs). Fire-and-forget from the browser. */
-export async function POST(request) {
-  if (await isRateLimited(clientIp(request))) {
-    return NextResponse.json({ error: 'rate-limited' }, { status: 429 });
-  }
+export const POST = api('telemetry', { limit: RATE_LIMIT_PER_MIN }, async (request) => {
   const read = await readJsonBounded(request, 4 * 1024);
   if (read.error) return NextResponse.json({ error: read.error }, { status: read.status });
 
@@ -33,10 +25,10 @@ export async function POST(request) {
 
   await recordEvent(v.type, v.data);
   return NextResponse.json({ ok: true }, { status: 202 });
-}
+});
 
 /** Admin summary. Disabled (404) unless TELEMETRY_TOKEN is set. */
-export async function GET(request) {
+export const GET = api('telemetry-admin', { limit: 20 }, async (request) => {
   const expected = process.env.TELEMETRY_TOKEN;
   if (!expected) return NextResponse.json({ error: 'not-found' }, { status: 404 });
 
@@ -57,4 +49,4 @@ export async function GET(request) {
     },
     { headers: { 'Cache-Control': 'no-store' } }
   );
-}
+});

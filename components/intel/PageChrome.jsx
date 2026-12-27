@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import Bell from '../alerts/Bell';
+import Today from '../Today';
 
 const NAV = [
   { href: '/', label: 'Front Page' },
@@ -12,15 +13,6 @@ const NAV = [
   { href: '/recall', label: 'Recall' },
   { href: '/trends', label: 'Trends' },
 ];
-
-function todayLine() {
-  return new Date().toLocaleDateString('en-US', {
-    weekday: 'long',
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-  });
-}
 
 /**
  * Shared chrome for intelligence pages — same broadsheet shell as the front
@@ -32,7 +24,7 @@ export default function PageChrome({ kicker, title, edition = 'geopolitics', chi
     <div data-edition={edition}>
       <div className="shell">
         <div className="topbar">
-          <span>{todayLine()}</span>
+          <Today />
           <nav className="intel-nav" aria-label="Meridian sections">
             {NAV.map((n) => (
               <Link key={n.href} href={n.href} prefetch={false} className={pathname === n.href ? 'on' : ''}>

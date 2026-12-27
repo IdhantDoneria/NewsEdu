@@ -32,18 +32,31 @@ Optional: `TELEMETRY_TOKEN` (any long random string) enables the admin summary a
 | `archive:index:<edition>` | hour buckets that have a snapshot | 30 days, 744 entries |
 | `archive:claim:<edition>:<hour>` | counter so each hour is archived once, even across instances | 2 hours |
 | `telemetry:events` | recent events: `chat`, `intel`, `feedback` (see below); per instance unless on Redis | 1000 newest, 30 days |
-| `brief:<edition>` | the last built news set, shared so a cold server opens instantly | 30 minutes |
+| `brief:<edition>` | the last good news set: a cold server opens instantly, and if every source fails readers keep these stories (marked as not up to date) instead of an empty page | 24 h |
+| `dropped:<edition>` | stories that left the ranking but are under 72 hours old, filed in batches of 16 or more (the latest 32 also travel inside `brief:<edition>`), so shared links, followed stories, alerts and the quiz still open them; read only when a story is not in the edition | 72 h |
 | `push:subs:<n>`, `push:sent:<n>` | push subscriptions with preferences; what each got in the last 24 h | until removed |
 | `push:vapid`, `push:run` | the site's push key pair; the last dispatch run | until replaced |
-| `budget:*`, `scope:strike:*` | daily chat and web-search budgets, off-topic strikes | 25 h / 2 h |
-| `rl:telemetry:<hash>:<minute>` | per-IP rate-limit counter for feedback POSTs (hashed address) | 70 seconds |
+| `budget:chat:*`, `budget:web:*`, `budget:analysis:*`, `scope:strike:*` | daily budgets and off-topic strikes, per reader (by network address) | 25 h / 2 h |
+| `budget:ai:<provider>:<day>` | model calls the whole site made that day | 26 h |
+| `rl:<scope>:<address>:<window>` | rate-limit counters, on every API route; in memory unless Redis is set | one window |
 | `identity:<edition>` | previous cluster snapshot used to keep story ids stable across refreshes | set by the ingest stream |
 
 Telemetry holds no personal data: no IPs, no cookies, no chat text. A thumbs-down stores the rating, provider and a scrubbed 200-character excerpt of the question (emails, phone numbers and links removed); a thumbs-up stores no text. Server events carry only provider, model, latency, cache/fallback flags and citation counts.
 
 ## Failure behaviour
 
-Nothing here throws. A failed or slow operation (1.5 s for Redis) is served from this instance's memory instead, so a storage outage cannot take a page down. What is written to memory during an outage is not copied back.
+Nothing here throws. A failed or slow operation (1.5 s for Redis, 2 s for the Runtime Cache) is served from this instance's memory instead, so a storage outage cannot take a page down. After three failures in a row the store is left alone for 20 seconds, so an outage costs one short wait, not one per request. What is written to memory during an outage is not copied back.
+
+## Spending limits
+
+Past a limit the feature falls back to its version without AI. All are environment variables; `0` turns that use off.
+
+| Variable | Default | Counts |
+|---|---|---|
+| `CHAT_DAILY_LIMIT`, `ANALYSIS_DAILY_LIMIT`, `WEB_SEARCH_DAILY_LIMIT` | 150, 200, 8 | per reader per day |
+| `WEB_SEARCH_DAILY_CAP` | 250 | web searches by the whole site per day |
+| `AI_DAILY_CAP` | 5000 | Gemini calls by the whole site per day |
+| `OPENROUTER_DAILY_CAP` | 500 | OpenRouter calls (paid) by the whole site per day |
 
 ## Endpoints
 

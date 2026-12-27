@@ -8,10 +8,14 @@ import { WatchTags } from './PersonalTools';
 import { TOPICS } from '@/lib/intelligence/topics.mjs';
 import { AGE_OPTIONS, describeSearch, searchArticles } from '@/lib/personal/search.mjs';
 import { loadSearches, loadWatchlist, saveSearches } from '@/lib/client/personalStore';
+import { getJson } from '@/lib/client/http';
+import { remember, remembered } from '@/lib/client/visit';
 
+const EDITIONS = ['geopolitics', 'finance'];
 const EMPTY = { query: '', edition: 'all', source: '', topic: '', maxAgeHours: 0, sort: '' };
 
 function timeAgo(ts) {
+  if (!Number.isFinite(ts)) return 'recently';
   const mins = Math.floor((Date.now() - ts) / 60000);
   if (mins < 60) return `${Math.max(1, mins)}m ago`;
   const hrs = Math.floor(mins / 60);
@@ -19,10 +23,12 @@ function timeAgo(ts) {
 }
 
 export default function Search() {
-  const [pool, setPool] = useState([]);
+  // Coming back from a story: the same search over the same stories.
+  const [pool, setPool] = useState(() => remembered('pool') || []);
   const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
-  const [f, setF] = useState(EMPTY);
+  const [failed, setFailed] = useState(null); // message when an edition could not be loaded
+  const [attempt, setAttempt] = useState(0);
+  const [f, setF] = useState(() => remembered('search') || EMPTY);
   const [saved, setSaved] = useState([]);
   const [terms, setTerms] = useState([]);
 
@@ -30,31 +36,33 @@ export default function Search() {
     setSaved(loadSearches());
     setTerms(loadWatchlist().terms);
     const q = new URLSearchParams(window.location.search).get('q');
-    if (q) setF((prev) => ({ ...prev, query: q.slice(0, 200) }));
-
-    let cancelled = false;
-    (async () => {
-      try {
-        const editions = ['geopolitics', 'finance'];
-        const results = await Promise.all(
-          editions.map(async (ed) => {
-            const res = await fetch(`/api/news?edition=${ed}`);
-            if (!res.ok) throw new Error(`API ${res.status}`);
-            const json = await res.json();
-            return (json.articles || []).map((a) => ({ ...a, edition: ed }));
-          })
-        );
-        if (!cancelled) setPool(results.flat());
-      } catch {
-        if (!cancelled) setFailed(true);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
+    if (q && !remembered('search')) setF((prev) => ({ ...prev, query: q.slice(0, 200) }));
   }, []);
+
+  useEffect(() => remember('search', f), [f]);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    setLoading(true);
+    setFailed(null);
+    (async () => {
+      // One edition failing still leaves the other searchable.
+      const results = await Promise.allSettled(
+        EDITIONS.map(async (ed) => {
+          const json = await getJson(`/api/news?edition=${ed}`, { signal: ctrl.signal });
+          return (Array.isArray(json.articles) ? json.articles : []).map((a) => ({ ...a, edition: ed }));
+        })
+      );
+      if (ctrl.signal.aborted) return;
+      const before = remembered('pool') || [];
+      const next = results.map((r, i) => (r.status === 'fulfilled' ? r.value : before.filter((a) => a.edition === EDITIONS[i])));
+      remember('pool', next.flat());
+      setPool(next.flat());
+      setFailed(results.find((r, i) => r.status === 'rejected' && next[i].length === 0)?.reason.message || null);
+      setLoading(false);
+    })();
+    return () => ctrl.abort();
+  }, [attempt]);
 
   const sources = useMemo(() => [...new Set(pool.map((a) => a.sourceName))].sort(), [pool]);
   const results = useMemo(() => searchArticles(pool, f), [pool, f]);
@@ -175,8 +183,16 @@ export default function Search() {
       )}
 
       <p className="meta search-meta" aria-live="polite">
-        {loading ? 'Loading the wire…' : failed ? 'The wire is unreachable.' : `${results.length} of ${pool.length} stories`}
+        {loading ? 'Loading the wire…' : `${results.length} of ${pool.length} stories`}
       </p>
+      {failed && !loading && (
+        <div className="state-box" role="alert">
+          <p>{pool.length ? 'One of the two editions could not be loaded, so some stories are missing.' : failed}</p>
+          <button type="button" className="refresh-btn" onClick={() => setAttempt((n) => n + 1)}>
+            Try again
+          </button>
+        </div>
+      )}
 
       <ol className="search-results">
         {results.map((a) => (

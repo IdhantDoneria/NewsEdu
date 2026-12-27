@@ -1,20 +1,33 @@
 // Core data model for the Lumina workspace.
 // Pure types and helpers only — no browser APIs here.
 
-export type BlockType =
-  | "paragraph"
-  | "h1"
-  | "h2"
-  | "h3"
-  | "bulleted"
-  | "numbered"
-  | "todo"
-  | "toggle"
-  | "callout"
-  | "quote"
-  | "code"
-  | "divider"
-  | "image";
+export const BLOCK_TYPES = [
+  "paragraph",
+  "h1",
+  "h2",
+  "h3",
+  "bulleted",
+  "numbered",
+  "todo",
+  "toggle",
+  "callout",
+  "quote",
+  "code",
+  "divider",
+  "image",
+] as const;
+export type BlockType = (typeof BLOCK_TYPES)[number];
+
+export const CODE_LANGUAGES = [
+  "javascript",
+  "typescript",
+  "python",
+  "html",
+  "css",
+  "json",
+  "bash",
+  "plain",
+] as const;
 
 export interface Block {
   id: string;
@@ -32,14 +45,13 @@ export interface Block {
   url?: string;
 }
 
-export type PropertyType = "text" | "select" | "date" | "checkbox";
+export const PROPERTY_TYPES = ["text", "select", "date", "checkbox"] as const;
+export type PropertyType = (typeof PROPERTY_TYPES)[number];
 
 export interface DatabaseProperty {
   id: string;
   name: string;
   type: PropertyType;
-  /** options for `select` properties */
-  options?: string[];
 }
 
 export interface DatabaseRow {
@@ -72,6 +84,8 @@ export interface Workspace {
   /** ordered — array position is sidebar order within each parent */
   pages: Page[];
   currentPageId: string | null;
+  /** page id -> the version (`updatedAt`) that was deleted, so other open tabs drop it too */
+  deleted: Record<string, number>;
 }
 
 export function uid(): string {
@@ -85,7 +99,10 @@ export function makeBlock(type: BlockType = "paragraph", text = ""): Block {
   return { id: uid(), type, text };
 }
 
-export function makePage(parentId: string | null = null, kind: PageKind = "document"): Page {
+export function makePage(
+  parentId: string | null = null,
+  kind: PageKind = "document",
+): Page {
   const now = Date.now();
   return {
     id: uid(),
@@ -110,7 +127,7 @@ export function makePage(parentId: string | null = null, kind: PageKind = "docum
 }
 
 export function emptyWorkspace(): Workspace {
-  return { pages: [], currentPageId: null };
+  return { pages: [], currentPageId: null, deleted: {} };
 }
 
 export function childrenOf(ws: Workspace, parentId: string | null): Page[] {

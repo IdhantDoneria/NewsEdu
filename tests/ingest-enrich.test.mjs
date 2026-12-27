@@ -54,7 +54,7 @@ test('extractDescription decodes entities, strips tags, collapses space and trun
   const d = extractDescription(
     `<meta property="og:description" content="Tom &amp; Jerry&#39;s  &lt;b&gt;big&lt;/b&gt; <i>day</i>&nbsp;out">`
   );
-  assert.equal(d, "Tom & Jerry's <b>big</b> day out");
+  assert.equal(d, "Tom & Jerry's big day out");
   const long = extractDescription(`<meta property="og:description" content="${'x'.repeat(2000)}">`);
   assert.equal(long.length, ENRICH.MAX_SUMMARY_CHARS);
 });

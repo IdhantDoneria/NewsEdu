@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 
 import PageChrome from './intel/PageChrome';
@@ -10,6 +10,8 @@ import {
   recallPayload,
   recordRecallAttempt,
 } from '@/lib/client/userState';
+import { getJson } from '@/lib/client/http';
+import { remember, remembered } from '@/lib/client/visit';
 
 const VERDICT_LABEL = {
   correct: 'Correct',
@@ -33,7 +35,7 @@ function KnowledgeMap({ chains }) {
           <div className="kmap-story">
             <Link href={`/story/${chain.clusterId}`}>{chain.storyTitle}</Link>
           </div>
-          {chain.edges.map((e, j) => (
+          {(chain.edges || []).map((e, j) => (
             <div className="kmap-edge" key={j}>
               <div className="kmap-node">{e.from}</div>
               <div className="kmap-arrow" aria-hidden="true">
@@ -88,50 +90,53 @@ function HistorySummary({ recall }) {
 }
 
 export default function Recall() {
-  const [state, setState] = useState('loading'); // loading | empty | quiz | error
-  const [questions, setQuestions] = useState([]);
-  const [kmap, setKmap] = useState([]);
-  const [idx, setIdx] = useState(0);
-  const [answer, setAnswer] = useState('');
-  const [evaluation, setEvaluation] = useState(null);
+  // A quiz left to reopen a story carries on where it was.
+  const [left] = useState(() => remembered('quiz', 12 * 3600_000));
+  const [state, setState] = useState(left ? 'quiz' : 'loading'); // loading | empty | thin | expired | quiz | error
+  const [questions, setQuestions] = useState(left?.questions || []);
+  const [kmap, setKmap] = useState(left?.kmap || []);
+  const [idx, setIdx] = useState(left?.idx || 0);
+  const [answer, setAnswer] = useState(left?.answer || '');
+  const [evaluation, setEvaluation] = useState(left?.evaluation || null);
   const [evaluating, setEvaluating] = useState(false);
   const [recallHistory, setRecallHistory] = useState(null);
+  const [error, setError] = useState(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    let cancelled = false;
+    const ctrl = new AbortController();
+    const profile = loadProfile();
+    setRecallHistory(profile.recall);
+    if (left) return undefined;
+    setState('loading');
     (async () => {
-      const profile = loadProfile();
-      setRecallHistory(profile.recall);
       const payload = recallPayload();
       if (payload.history.length === 0) {
         setState('empty');
         return;
       }
       try {
-        const res = await fetch('/api/recall', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        const json = await res.json();
-        if (cancelled) return;
-        setKmap(json.knowledgeMap || []);
-        if (!json.questions || json.questions.length === 0) {
-          setState(json.resolvedStories > 0 ? 'thin' : 'empty');
+        const json = await getJson('/api/recall', { body: payload, signal: ctrl.signal, timeout: 70_000 });
+        const asked = (Array.isArray(json.questions) ? json.questions : []).filter((x) => x?.question && x?.expectedAnswer);
+        setKmap(Array.isArray(json.knowledgeMap) ? json.knowledgeMap : []);
+        if (asked.length === 0) {
+          setState(json.resolvedStories > 0 ? 'thin' : 'expired');
         } else {
-          setQuestions(json.questions);
+          setQuestions(asked);
           setState('quiz');
         }
-      } catch {
-        if (!cancelled) setState('error');
+      } catch (err) {
+        if (ctrl.signal.aborted) return;
+        setError(err.message);
+        setState('error');
       }
     })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    return () => ctrl.abort();
+  }, [attempt, left]);
 
   const q = questions[idx];
+  const current = useRef(null);
+  current.current = q;
 
   const submit = useCallback(
     async (e) => {
@@ -139,16 +144,12 @@ export default function Recall() {
       if (!q || evaluating) return;
       setEvaluating(true);
       try {
-        const res = await fetch('/api/recall/evaluate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            question: q.question,
-            expectedAnswer: q.expectedAnswer,
-            userAnswer: answer,
-          }),
+        const json = await getJson('/api/recall/evaluate', {
+          body: { question: q.question, expectedAnswer: q.expectedAnswer, sig: q.sig, userAnswer: answer },
+          timeout: 50_000,
         });
-        const json = await res.json();
+        if (!VERDICT_LABEL[json.verdict]) throw new Error('no verdict');
+        if (current.current !== q) return; // skipped while it was being graded
         setEvaluation(json);
         const p = recordRecallAttempt({
           question: q.question,
@@ -158,13 +159,15 @@ export default function Recall() {
         });
         setRecallHistory(p.recall);
       } catch {
+        if (current.current !== q) return;
+        // Not graded: nothing is recorded, so it does not count for or against the reader.
         setEvaluation({
-          verdict: 'partial',
-          explanation: 'Evaluation is unreachable right now — compare your answer with the expected reasoning below.',
+          verdict: 'ungraded',
+          explanation: 'Your answer couldn’t be graded right now. Compare it with the full reasoning below.',
           correctAnswer: q.expectedAnswer,
         });
       } finally {
-        setEvaluating(false);
+        if (current.current === q) setEvaluating(false);
       }
     },
     [q, answer, evaluating]
@@ -174,9 +177,13 @@ export default function Recall() {
     setIdx((i) => i + 1);
     setAnswer('');
     setEvaluation(null);
+    setEvaluating(false);
   }, []);
 
   const done = state === 'quiz' && idx >= questions.length;
+  useEffect(() => {
+    if (state === 'quiz') remember('quiz', done ? undefined : { questions, kmap, idx, answer, evaluation });
+  }, [state, done, questions, kmap, idx, answer, evaluation]);
   const progress = useMemo(
     () => (questions.length ? `${Math.min(idx + 1, questions.length)} of ${questions.length}` : ''),
     [idx, questions.length]
@@ -194,7 +201,12 @@ export default function Recall() {
           )}
 
           {state === 'error' && (
-            <div className="state-box">The recall engine is unreachable. Reload to retry.</div>
+            <div className="state-box" role="alert">
+              <p>{error}</p>
+              <button type="button" className="refresh-btn" onClick={() => setAttempt((n) => n + 1)}>
+                Try again
+              </button>
+            </div>
           )}
 
           {state === 'thin' && (
@@ -205,12 +217,19 @@ export default function Recall() {
             </div>
           )}
 
+          {state === 'expired' && (
+            <div className="state-box">
+              The stories you read this week have left the live 72-hour window, so there is nothing to
+              quiz you on yet. Read a <Link href="/">current story</Link> and come back.
+            </div>
+          )}
+
           {state === 'empty' && (
             <div className="state-box">
               Nothing to recall yet. Read a few{' '}
               <Link href="/">story intelligence pages</Link> or your{' '}
               <Link href="/briefing">daily briefing</Link> this week — questions are generated
-              from stories you meaningfully engaged with. Reading history stays in this browser.
+              from stories you meaningfully engaged with.
             </div>
           )}
 
@@ -242,7 +261,7 @@ export default function Recall() {
                 </form>
               ) : (
                 <div className={`evaluation verdict-${evaluation.verdict}`}>
-                  <h3>{VERDICT_LABEL[evaluation.verdict] || 'Evaluated'}</h3>
+                  <h3>{VERDICT_LABEL[evaluation.verdict] || 'Not graded'}</h3>
                   <p>{evaluation.explanation}</p>
                   <div className="expected-answer">
                     <h4>The full reasoning</h4>

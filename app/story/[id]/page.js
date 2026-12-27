@@ -4,6 +4,7 @@ export const metadata = {
   title: 'Story Intelligence — The Meridian Brief',
 };
 
-export default function Page({ params, searchParams }) {
-  return <StoryPage id={params.id} editionHint={searchParams?.edition} />;
+export default async function Page({ params, searchParams }) {
+  const [{ id }, { edition }] = await Promise.all([params, searchParams]);
+  return <StoryPage id={id} editionHint={edition === 'finance' ? 'finance' : 'geopolitics'} />;
 }

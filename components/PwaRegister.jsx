@@ -1,15 +1,18 @@
 'use client';
 
+import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 
 /**
- * Registers the service worker (production only), tracks connectivity, and
- * offers the browser's install prompt when it is available.
+ * Registers the service worker (production only) and tells it which page the
+ * reader is on, tracks connectivity, and offers the browser's install prompt
+ * when it is available.
  */
 export default function PwaRegister() {
   const [online, setOnline] = useState(true);
   const [installEvent, setInstallEvent] = useState(null);
   const [dismissed, setDismissed] = useState(false);
+  const pathname = usePathname();
 
   useEffect(() => {
     if ('serviceWorker' in navigator && process.env.NODE_ENV === 'production') {
@@ -37,6 +40,13 @@ export default function PwaRegister() {
       window.removeEventListener('appinstalled', onInstalled);
     };
   }, []);
+
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.ready
+      .then((reg) => reg.active?.postMessage({ type: 'meridian:page', url: window.location.pathname + window.location.search }))
+      .catch(() => {});
+  }, [pathname]);
 
   const install = async () => {
     if (!installEvent) return;

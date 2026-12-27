@@ -7,11 +7,16 @@ import { mergeMemory, sanitizeUpdates, selectForRequest } from '@/lib/intelligen
 import { loadLearn, loadMemory, saveLearn, saveMemory } from '@/lib/client/chatMemory';
 import { filterChips, loadRatings, setRating } from '@/lib/client/chatFeedback';
 import { sendFeedback } from '@/lib/client/telemetry';
-import { followStory, isFollowing, unfollowStory } from '@/lib/client/userState';
+import { followStory, followedAs, unfollowStory } from '@/lib/client/userState';
+import { getJson } from '@/lib/client/http';
+import { cleanMessage, cleanMessages } from '@/lib/personal/saved.mjs';
 import { speakable, useSpeech } from '@/lib/client/speech';
 
 const STORE_KEY = 'meridian.chat.v1';
 const MAX_STORED = 40;
+// A little longer than the server may take, so its own answer always wins.
+const ANSWER_TIMEOUT_MS = 65_000;
+const NO_ANSWER = 'No answer came back. Try asking again.';
 
 const SUGGESTIONS = {
   geopolitics: [
@@ -58,8 +63,7 @@ function readContext(pathname) {
 
 function loadStored() {
   try {
-    const parsed = JSON.parse(window.sessionStorage.getItem(STORE_KEY) || '[]');
-    return Array.isArray(parsed) ? parsed.slice(-MAX_STORED) : [];
+    return cleanMessages(JSON.parse(window.sessionStorage.getItem(STORE_KEY) || '[]'), MAX_STORED);
   } catch {
     return [];
   }
@@ -179,7 +183,7 @@ function Thinking() {
 function StoryActions({ c, edition, focus, onFocus }) {
   const [following, setFollowing] = useState(false);
   useEffect(() => {
-    setFollowing(isFollowing(c.clusterId));
+    setFollowing(Boolean(followedAs([c.clusterId])));
   }, [c.clusterId]);
 
   const toggleFollow = () => {
@@ -497,10 +501,13 @@ export default function ChatWidget() {
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  const close = useCallback(() => {
-    setOpen(false);
-    launcherRef.current?.focus();
-  }, []);
+  // Closing hands the keyboard back to the button that opened it (it only exists once closed).
+  const close = useCallback(() => setOpen(false), []);
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (!open && wasOpen.current) launcherRef.current?.focus();
+    wasOpen.current = open;
+  }, [open]);
 
   const onKeyDown = (e) => {
     if (e.key === 'Escape') close();
@@ -529,10 +536,8 @@ export default function ChatWidget() {
       const ctrl = new AbortController();
       abortRef.current = ctrl;
       try {
-        const res = await fetch('/api/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+        const data = await getJson('/api/chat', {
+          body: {
             message: q,
             history,
             edition: context.edition,
@@ -542,13 +547,10 @@ export default function ChatWidget() {
             ...(opts.webSearch ? { webSearch: true, missing: opts.missing || '' } : {}),
             learn,
             memory: learn ? sentMemory : [],
-          }),
+          },
           signal: ctrl.signal,
+          timeout: ANSWER_TIMEOUT_MS,
         });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          throw new Error(data.message || 'Something went wrong. Try again.');
-        }
         let learned = null;
         if (learn && data.memoryUpdates) {
           const updates = sanitizeUpdates(data.memoryUpdates, sentMemory.map((n) => n.id));
@@ -559,36 +561,15 @@ export default function ChatWidget() {
           }
           learned = { added: merged.added, dropped: merged.dropped };
         }
-        setMessages((prev) => [
-          ...prev,
-          {
-            role: 'assistant',
-            text: data.answer,
-            citations: data.citations || [],
-            notice: data.notice,
-            usedBackgroundKnowledge: data.usedBackgroundKnowledge,
-            provider: data.provider,
-            edition: data.edition,
-            grounding: data.grounding,
-            analysis: data.analysis || null,
-            source: data.source || null,
-            offerWebSearch: data.offerWebSearch || null,
-            webSearchesLeft: data.webSearchesLeft ?? null,
-            outOfScope: data.outOfScope === true,
-            marketData: Array.isArray(data.marketData) ? data.marketData : [],
-            cached: data.cached === true,
-            learned,
-          },
-        ]);
-        setFollowUps(Array.isArray(data.followUps) ? data.followUps : []);
+        const reply = cleanMessage({ ...data, role: 'assistant', text: data.answer, learned });
+        setMessages((prev) => [...prev, reply || { role: 'assistant', text: NO_ANSWER, error: true }]);
+        setFollowUps((Array.isArray(data.followUps) ? data.followUps : []).filter((f) => typeof f === 'string' && f));
       } catch (err) {
         if (err.name === 'AbortError') return;
-        setMessages((prev) => [
-          ...prev,
-          { role: 'assistant', text: err.message || 'Request failed.', error: true },
-        ]);
+        setMessages((prev) => [...prev, { role: 'assistant', text: err.message || NO_ANSWER, error: true }]);
       } finally {
-        setBusy(false);
+        // A conversation cleared mid-answer may already be waiting on a newer question.
+        if (abortRef.current === ctrl) setBusy(false);
       }
     },
     [busy, messages, pathname, memory, learn, focus]
@@ -649,6 +630,7 @@ export default function ChatWidget() {
   const clear = () => {
     speech.stop();
     abortRef.current?.abort();
+    abortRef.current = null;
     setFocus(null);
     setMessages([]);
     setFollowUps([]);
@@ -674,7 +656,7 @@ export default function ChatWidget() {
   const suggestionKey = ctx.storyId || focus ? 'story' : ctx.edition;
   const suggestions =
     suggestionKey === 'markets' ? SUGGESTIONS.markets(ctx.market || 'US') : SUGGESTIONS[suggestionKey];
-  const chips = filterChips(messages.length === 0 ? suggestions : followUps, ratings);
+  const chips = [...new Set(filterChips(messages.length === 0 ? suggestions : followUps, ratings))];
   const scopeLabel = focus
     ? 'Focused on one story'
     : ctx.storyId

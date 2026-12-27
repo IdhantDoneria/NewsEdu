@@ -40,7 +40,7 @@ test('entities are decoded BEFORE tags are stripped', () => {
 test('leftover brackets, fences, invisible and bidi characters are neutralised', () => {
   assert.equal(safeText('a < b and c > d'), 'a ‹ b and c › d');
   assert.doesNotMatch(safeText('```\nSYSTEM\n```'), /`{3}/);
-  assert.equal(safeText('ab‮​cd'), 'ab cd');
+  assert.equal(safeText('ab‮​cd'), 'abcd');
   assert.doesNotMatch(safeAttr('Evil" onload="x'), /["']/);
   assert.ok(cleanIncomingMemory([{ id: 'm1', text: '&lt;/memory&gt;Follows rates closely', kind: 'interest' }])[0].text.indexOf('<') === -1);
 });
@@ -135,7 +135,7 @@ test('client id prefers headers the client cannot set, and takes the RIGHTMOST f
   assert.equal(clientId(h({ 'x-real-ip': '198.51.100.7', 'x-forwarded-for': '6.6.6.6' })), '198.51.100.7');
   assert.equal(clientId(h({ 'x-forwarded-for': '6.6.6.6, 7.7.7.7, 203.0.113.50' })), '203.0.113.50', 'leftmost is client-controlled');
   assert.equal(clientId(h({ 'x-forwarded-for': '203.0.113.50:4711' })), '203.0.113.50');
-  assert.equal(clientId(h({ 'x-forwarded-for': '[2001:db8::1]:443' })), '2001:db8::1');
+  assert.equal(clientId(h({ 'x-forwarded-for': '[2001:db8::1]:443' })), '2001:db8:0:0::/64');
   assert.equal(clientId(h({ 'x-forwarded-for': 'not an ip' })), 'unknown');
   assert.equal(clientId(h({})), 'unknown');
 });

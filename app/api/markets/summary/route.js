@@ -1,14 +1,15 @@
 import { NextResponse } from 'next/server';
-import { MARKET_QUERIES, getMarketSummary } from '@/lib/markets.mjs';
+import { api } from '@/lib/api.mjs';
+import { getMarketSummary, marketKeyOf } from '@/lib/markets.mjs';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 45;
 
 /** The AI summary for one market: slow, cached for 10 minutes, shared across requests. */
-export async function GET(request) {
+export const GET = api('market-summary', { limit: 40 }, async (request) => {
   const { searchParams } = new URL(request.url);
-  const marketKey = MARKET_QUERIES[searchParams.get('market')] ? searchParams.get('market') : 'US';
+  const marketKey = marketKeyOf(searchParams.get('market'));
   try {
     return NextResponse.json({ market: marketKey, summary: await getMarketSummary(marketKey) });
   } catch (err) {
@@ -18,4 +19,4 @@ export async function GET(request) {
       { status: 200 }
     );
   }
-}
+});

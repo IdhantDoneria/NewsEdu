@@ -3,18 +3,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 
+import Guard from './Guard';
 import PageChrome from './intel/PageChrome';
 import ClassBadge from './intel/ClassBadge';
 import { AlertRibbon, ContinueBrief } from './alerts/AlertLanding';
+import { getJson } from '@/lib/client/http';
+import { remember, remembered } from '@/lib/client/visit';
 import {
-  isFollowing,
+  followedAs,
   followStory,
   unfollowStory,
   markVisit,
   recordHistory,
 } from '@/lib/client/userState';
 
+const KEEP_MS = 10 * 60_000; // how long coming back to a story shows it as it was
+
+/** Every id a story goes by: the one in the link, its current one and earlier ones. */
+const idsOf = (id, cluster) => [id, cluster.id, ...(cluster.aliases || [])];
+
 function timeAgo(ts) {
+  if (!Number.isFinite(ts)) return 'recently';
   const mins = Math.floor((Date.now() - ts) / 60000);
   if (mins < 1) return 'just now';
   if (mins < 60) return `${mins}m ago`;
@@ -24,7 +33,8 @@ function timeAgo(ts) {
 }
 
 function dateLine(ts) {
-  return new Date(ts).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+  const d = new Date(ts);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 /** Superscript provenance links back to the source articles. */
@@ -77,7 +87,7 @@ function Section({ title, children, note }) {
 function AskStory({ clusterId, edition, articlesById, onAsked }) {
   const [question, setQuestion] = useState('');
   const [busy, setBusy] = useState(false);
-  const [exchanges, setExchanges] = useState([]);
+  const [exchanges, setExchanges] = useState(() => remembered(`asked:${clusterId}`) || []);
   const boxRef = useRef(null);
 
   const ask = useCallback(
@@ -87,21 +97,17 @@ function AskStory({ clusterId, edition, articlesById, onAsked }) {
       if (!q || busy) return;
       setBusy(true);
       try {
-        const res = await fetch(`/api/intel/${clusterId}/ask`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ question: q, edition, ...(webFor ? { webSearch: true } : {}) }),
+        const json = await getJson(`/api/intel/${encodeURIComponent(clusterId)}/ask`, {
+          body: { question: q, edition, ...(webFor ? { webSearch: true } : {}) },
+          timeout: 70_000,
         });
-        const json = await res.json();
         // A web search is shown as its own exchange; the typed question stays in the box.
-        setExchanges((x) => [...x, { q: webFor ? `Web search: ${q}` : q, a: json.message && !json.statements ? { answered: false, statements: [], notice: json.message } : json }]);
+        setExchanges((x) => [...x, { q: webFor ? `Web search: ${q}` : q, a: { ...json, statements: Array.isArray(json.statements) ? json.statements : [] } }]);
         if (!webFor) setQuestion('');
         if (!webFor) onAsked?.(q);
-      } catch {
-        setExchanges((x) => [
-          ...x,
-          { q, a: { answered: false, statements: [], notice: 'The answerer is unreachable — try again shortly.' } },
-        ]);
+      } catch (err) {
+        // The question stays in the box, so it can be sent again.
+        setExchanges((x) => [...x, { q, a: { answered: false, statements: [], notice: err.message } }]);
       } finally {
         setBusy(false);
       }
@@ -111,7 +117,8 @@ function AskStory({ clusterId, edition, articlesById, onAsked }) {
 
   useEffect(() => {
     boxRef.current?.scrollTo?.(0, boxRef.current.scrollHeight);
-  }, [exchanges]);
+    if (exchanges.length) remember(`asked:${clusterId}`, exchanges);
+  }, [exchanges, clusterId]);
 
   return (
     <div className="ask-box">
@@ -273,112 +280,112 @@ function SourceComparison({ comparison, framing }) {
 /* --------------------------------- main page -------------------------------- */
 
 export default function StoryPage({ id, editionHint }) {
-  const [data, setData] = useState(null);
+  const [data, setData] = useState(() => remembered(`story:${id}`, KEEP_MS) || null);
   const [error, setError] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!data);
   const [following, setFollowing] = useState(false);
-  const [related, setRelated] = useState([]);
+  const [related, setRelated] = useState(() => remembered(`related:${id}`) || []);
   const [refining, setRefining] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    let cancelled = false;
-    const q = editionHint ? `edition=${editionHint}` : '';
-    const get = async (path) => {
-      const res = await fetch(path);
-      const json = await res.json();
-      return { ok: res.ok, json };
+    const ctrl = new AbortController();
+    const path = `/api/intel/${encodeURIComponent(id)}`;
+    const q = `edition=${editionHint}`;
+    const get = (url, timeout) => getJson(url, { signal: ctrl.signal, timeout });
+    const show = (next) => {
+      setData(next);
+      if (!next.pending) remember(`story:${id}`, next);
     };
+    let json = remembered(`story:${id}`, KEEP_MS);
+    setData(json || null);
+    setError(null);
+    setRelated(remembered(`related:${id}`) || []);
+    setLoading(!json);
+    setRefining(false);
+    if (json) setFollowing(Boolean(followedAs(idsOf(id, json.cluster))));
 
     (async () => {
       try {
         // 1. Fast: the stored or extractive brief, shown immediately.
-        const first = await get(`/api/intel/${id}?fast=1${q ? `&${q}` : ''}`);
-        if (cancelled) return;
-        if (!first.ok) {
-          setError(first.json?.message || 'This story could not be loaded.');
-          return;
+        if (!json) {
+          json = await get(`${path}?fast=1&${q}`);
+          if (!json.cluster || !json.intel || !Array.isArray(json.articles)) throw new Error('unexpected reply');
+          show(json);
+          setLoading(false);
+          // Reading this page is the visit baseline for "What Changed" and
+          // feeds Weekly Recall history — all stored locally.
+          const followed = followedAs(idsOf(id, json.cluster));
+          setFollowing(Boolean(followed));
+          markVisit(followed || id, json.cluster.articleIds);
+          recordHistory({
+            clusterId: id,
+            title: json.cluster.title,
+            edition: json.cluster.edition,
+            kind: 'read',
+          });
         }
-        const json = first.json;
-        setData(json);
-        setLoading(false);
-        setFollowing(isFollowing(id));
-        // Reading this page is the visit baseline for "What Changed" and
-        // feeds Weekly Recall history — all stored locally.
-        markVisit(id, json.cluster.articleIds);
-        recordHistory({
-          clusterId: id,
-          title: json.cluster.title,
-          edition: json.cluster.edition,
-          kind: 'read',
-        });
 
         // 2. Upgrade to the AI analysis in the background.
-        let framingPending = json.framingPending;
         if (json.pending) {
           setRefining(true);
           try {
-            const full = await get(`/api/intel/${id}${q ? `?${q}` : ''}`);
-            if (cancelled) return;
-            if (full.ok) {
-              setData(full.json);
-              framingPending = full.json.framingPending;
+            const full = await get(`${path}?${q}`, 70_000);
+            if (full.cluster && full.intel && Array.isArray(full.articles)) {
+              json = full;
+              show(json);
             }
           } catch {
             /* keep the extractive brief */
-          } finally {
-            if (!cancelled) setRefining(false);
           }
+          if (ctrl.signal.aborted) return;
+          setRefining(false);
         }
 
         // 3. Framing narrative, last: it is the least important part.
-        if (framingPending && !cancelled) {
+        if (json.framingPending) {
           try {
-            const f = await get(`/api/intel/${id}/framing${q ? `?${q}` : ''}`);
-            if (!cancelled && f.ok && f.json.framing) {
-              setData((prev) => (prev ? { ...prev, framing: f.json.framing } : prev));
-            }
+            const f = await get(`${path}/framing?${q}`, 70_000);
+            if (f.framing) show({ ...json, framing: f.framing, framingPending: false });
           } catch {
             /* optional */
           }
         }
-      } catch {
-        if (!cancelled) {
-          setError('The wire is unreachable. It will retry when you reload.');
-          setLoading(false);
-        }
+      } catch (err) {
+        if (ctrl.signal.aborted) return;
+        setData(null);
+        setError(err.name === 'RequestError' ? err : new Error('This story could not be loaded.'));
+        setLoading(false);
       }
     })();
-    return () => {
-      cancelled = true;
-    };
-  }, [id, editionHint]);
+    return () => ctrl.abort();
+  }, [id, editionHint, attempt]);
 
   // Related developments: other clusters sharing entities, bounded to 4.
+  const clusterEdition = data?.cluster?.edition;
+  const entityKey = (data?.cluster?.entities || []).join('|');
   useEffect(() => {
-    if (!data) return;
-    let cancelled = false;
+    if (!clusterEdition) return undefined;
+    const ctrl = new AbortController();
     (async () => {
       try {
-        const res = await fetch(`/api/intel?edition=${data.cluster.edition}`);
-        const json = await res.json();
-        if (cancelled || !json?.clusters) return;
-        const mine = new Set(data.cluster.entities);
-        const rel = json.clusters
+        const json = await getJson(`/api/intel?edition=${clusterEdition}`, { signal: ctrl.signal });
+        const mine = new Set(entityKey.split('|'));
+        const rel = (Array.isArray(json.clusters) ? json.clusters : [])
           .filter((c) => c.id !== id)
-          .map((c) => ({ c, overlap: c.entities.filter((e) => mine.has(e)).length }))
+          .map((c) => ({ c, overlap: (c.entities || []).filter((e) => mine.has(e)).length }))
           .filter((x) => x.overlap >= 2)
           .sort((a, b) => b.overlap - a.overlap)
           .slice(0, 4)
           .map((x) => x.c);
+        remember(`related:${id}`, rel);
         setRelated(rel);
       } catch {
         /* related is optional */
       }
     })();
-    return () => {
-      cancelled = true;
-    };
-  }, [data, id]);
+    return () => ctrl.abort();
+  }, [clusterEdition, entityKey, id]);
 
   const articlesById = useMemo(
     () => new Map((data?.articles || []).map((a) => [a.id, { ...a, articleId: a.id, source: a.sourceName }])),
@@ -388,7 +395,7 @@ export default function StoryPage({ id, editionHint }) {
   const toggleFollow = useCallback(() => {
     if (!data) return;
     if (following) {
-      unfollowStory(id);
+      idsOf(id, data.cluster).forEach(unfollowStory);
       setFollowing(false);
     } else {
       followStory({
@@ -413,7 +420,7 @@ export default function StoryPage({ id, editionHint }) {
 
   if (loading) {
     return (
-      <PageChrome kicker="Story Intelligence" edition={editionHint || 'geopolitics'}>
+      <PageChrome kicker="Story Intelligence" edition={editionHint}>
         <div className="state-box">
           <div className="press" />
           Assembling the intelligence brief…
@@ -424,10 +431,15 @@ export default function StoryPage({ id, editionHint }) {
 
   if (error || !data) {
     return (
-      <PageChrome kicker="Story Intelligence" title="Story unavailable" edition={editionHint || 'geopolitics'}>
-        <div className="state-box">
-          {error}
-          <p style={{ marginTop: 12 }}>
+      <PageChrome kicker="Story Intelligence" title="Story unavailable" edition={editionHint}>
+        <div className="state-box" role="alert">
+          <p>{error?.message}</p>
+          <p className="state-actions">
+            {error?.status !== 404 && (
+              <button type="button" className="refresh-btn" onClick={() => setAttempt((n) => n + 1)}>
+                Try again
+              </button>
+            )}
             <Link href="/">← Back to the front page</Link>
           </p>
         </div>
@@ -454,8 +466,8 @@ export default function StoryPage({ id, editionHint }) {
             {refining
               ? ' · writing the AI analysis…'
               : intel.mode === 'fallback' &&
-                (data.pending
-                  ? ' · extractive brief (AI analysis unavailable right now; retrying automatically)'
+                (data.aiConfigured
+                  ? ' · extractive brief (the AI analysis isn’t available right now)'
                   : ' · extractive brief (AI analysis not configured)')}
             {!refining && intel.mode === 'ai' && intel.grounding?.total > 0 &&
               ` · ${intel.grounding.supported} of ${intel.grounding.total} factual claims verified against source quotes`}
@@ -463,7 +475,9 @@ export default function StoryPage({ id, editionHint }) {
         </div>
       }
     >
-      <AlertRibbon clusterId={id} />
+      <Guard name="alert-ribbon">
+        <AlertRibbon clusterId={id} />
+      </Guard>
       <div className="story-grid">
         <div className="story-main">
           <Section title="What Happened">
@@ -651,7 +665,9 @@ export default function StoryPage({ id, editionHint }) {
           )}
         </aside>
       </div>
-      <ContinueBrief clusterId={id} edition={cluster.edition} />
+      <Guard name="continue">
+        <ContinueBrief clusterId={id} edition={cluster.edition} />
+      </Guard>
     </PageChrome>
   );
 }

@@ -31,13 +31,11 @@ function slimBrief(brief) {
 }
 
 export default async function Page() {
-  let initialData = null;
-  try {
-    const brief = await getEditionBrief('geopolitics');
-    if (brief.articles.length > 0) initialData = slimBrief(brief);
-  } catch {
-    /* the client falls back to fetching /api/news */
-  }
+  const brief = await getEditionBrief('geopolitics'); // never rejects
+  if (brief.articles.length > 0) return <Dashboard initialData={slimBrief(brief)} />;
 
-  return <Dashboard initialData={initialData} />;
+  // No news at all. A failed regeneration keeps the last good page online, so fail;
+  // a build has no earlier page, so it ships one that loads its stories in the browser.
+  if (process.env.NEXT_PHASE !== 'phase-production-build') throw new Error('No stories to render: the feeds are unreachable');
+  return <Dashboard initialData={null} />;
 }

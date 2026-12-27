@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
+import { api } from '@/lib/api.mjs';
 import { buildAlertFeed, tierCounts } from '@/lib/alerts/feed.mjs';
-import { rateLimit } from '@/lib/intelligence/ratelimit.mjs';
 import { recordEvent } from '@/lib/telemetry.mjs';
 
 export const runtime = 'nodejs';
@@ -15,13 +15,9 @@ const CACHE = 'public, s-maxage=60, stale-while-revalidate=120';
  * cached edition briefs, and no model is ever called. Never throws: any
  * failure returns an empty feed with a 200 so the bell simply stays quiet.
  */
-export async function GET(request) {
+export const GET = api('alerts', { limit: 60 }, async () => {
   const t0 = Date.now();
   try {
-    const rl = await rateLimit(request.headers, { scope: 'alerts', limit: 60, windowSec: 60 });
-    if (rl.limited) {
-      return NextResponse.json({ error: 'rate-limited' }, { status: 429, headers: { 'Retry-After': String(rl.retryAfterSec) } });
-    }
     const feed = await buildAlertFeed({ now: Date.now() });
     recordEvent('alerts', { ...tierCounts(feed.alerts), ms: Date.now() - t0 });
     return NextResponse.json(feed, { headers: { 'Cache-Control': CACHE } });
@@ -29,4 +25,4 @@ export async function GET(request) {
     recordEvent('alerts', { count: 0, critical: 0, breaking: 0, notable: 0, ms: Date.now() - t0, failed: true });
     return NextResponse.json({ generatedAt: Date.now(), alerts: [], push: { available: false } }, { headers: { 'Cache-Control': 'public, s-maxage=15' } });
   }
-}
+});

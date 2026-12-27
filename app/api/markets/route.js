@@ -1,16 +1,11 @@
 import { NextResponse } from 'next/server';
+import { api } from '@/lib/api.mjs';
 import { fetchIndexSnapshot, MARKET_INDEX } from '@/lib/quotes';
-import {
-  MARKET_QUERIES,
-  fetchMarketHeadlines,
-  peekMarketSummary,
-} from '@/lib/markets.mjs';
+import { fetchMarketHeadlines, marketKeyOf, peekMarketSummary } from '@/lib/markets.mjs';
 import { hasAnyModel } from '@/lib/intelligence/llm.mjs';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-
-const MARKETS = MARKET_QUERIES;
 
 // Short cache so switching markets rapidly (or re-rendering) doesn't hammer
 // Google News / Yahoo Finance; prices still feel close to live.
@@ -22,9 +17,9 @@ const CACHE_TTL_MS = 2 * 60 * 1000;
  * is a separate, slower call (/api/markets/summary); `summary` is included here
  * only when one is already cached, and `summaryPending` says whether to ask.
  */
-export async function GET(request) {
+export const GET = api('markets', { limit: 120 }, async (request) => {
   const { searchParams } = new URL(request.url);
-  const marketKey = MARKETS[searchParams.get('market')] ? searchParams.get('market') : 'US';
+  const marketKey = marketKeyOf(searchParams.get('market'));
 
   let payload = null;
   const cached = cache.get(marketKey);
@@ -54,4 +49,4 @@ export async function GET(request) {
     summary,
     summaryPending: !summary && hasAnyModel() && payload.articles.length > 0,
   });
-}
+});

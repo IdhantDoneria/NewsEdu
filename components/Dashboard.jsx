@@ -3,11 +3,16 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 
+import Guard from './Guard';
 import MarketsOverview from './MarketsOverview';
+import Today from './Today';
 import { RankingPanel, WatchlistBar, WatchTags } from './PersonalTools';
 import { DEFAULT_WEIGHTS, matchWatchlist, rankArticles } from '@/lib/personal/ranking.mjs';
 import { loadWatchlist, loadWeights, saveWatchlist, saveWeights } from '@/lib/client/personalStore';
 import { getFollows, changesPayload } from '@/lib/client/userState';
+import { getJson } from '@/lib/client/http';
+import { lastChoice, remember, remembered, rememberChoice } from '@/lib/client/visit';
+import { isoDate } from '@/lib/text.mjs';
 import Bell from './alerts/Bell';
 import { markAlertRead } from '@/lib/client/alerts';
 import { parseLanding } from '@/lib/alerts/client-logic.mjs';
@@ -19,13 +24,16 @@ const EDITION_LABELS = {
 };
 
 const REFRESH_MS = 5 * 60 * 1000;
+const NO_ARTICLES = [];
 
 // "Now" for relative times. It starts at the moment the data was built (the same
 // value on the server and in the browser's first render, so hydration matches)
-// and moves to the real clock right after mount.
-const NowContext = createContext(0);
+// and moves to the real clock right after mount; `live` says that has happened,
+// so times in the reader's own zone are only written then.
+const NowContext = createContext({ now: 0, live: false });
 
 function timeAgo(ts, now = Date.now()) {
+  if (!Number.isFinite(ts)) return 'recently';
   const mins = Math.floor((now - ts) / 60000);
   if (mins < 1) return 'just now';
   if (mins < 60) return `${mins}m ago`;
@@ -38,15 +46,6 @@ function absoluteTime(ts) {
   return new Date(ts).toLocaleString('en-US', {
     dateStyle: 'medium',
     timeStyle: 'short',
-  });
-}
-
-function todayLine() {
-  return new Date().toLocaleDateString('en-US', {
-    weekday: 'long',
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
   });
 }
 
@@ -213,13 +212,14 @@ function ScoreBreakdown({ breakdown, compact = false }) {
 }
 
 function Byline({ article, terms }) {
-  const now = useContext(NowContext) || undefined;
+  const { now, live } = useContext(NowContext);
+  const iso = isoDate(article.publishedAt);
   return (
     <div className="byline">
       <span className="src">{article.sourceName}</span>
       <span aria-hidden="true">·</span>
-      <time dateTime={new Date(article.publishedAt).toISOString()} title={absoluteTime(article.publishedAt)} suppressHydrationWarning>
-        {timeAgo(article.publishedAt, now)}
+      <time dateTime={iso || undefined} title={live && iso ? absoluteTime(article.publishedAt) : undefined}>
+        {timeAgo(article.publishedAt, now || undefined)}
       </time>
       {terms?.length > 0 && <WatchTags article={article} terms={terms} />}
     </div>
@@ -307,15 +307,10 @@ function WhatChangedStrip() {
     (async () => {
       if (getFollows().length === 0) return;
       try {
-        const res = await fetch('/api/changes', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(changesPayload()),
-        });
-        const json = await res.json();
+        const json = await getJson('/api/changes', { body: changesPayload() });
         if (cancelled) return;
-        const results = json.results || [];
-        const changed = results.filter((r) => !r.expired && r.changes.length > 0);
+        const results = Array.isArray(json.results) ? json.results : [];
+        const changed = results.filter((r) => !r?.expired && r?.changes?.length > 0);
         const total = changed.reduce((n, r) => n + r.changes.length, 0);
         setSummary({ storyCount: changed.length, total, top: changed[0] || null });
       } catch {
@@ -376,16 +371,27 @@ function SourcesStatus({ feeds, liveCount }) {
   );
 }
 
+/** The stories each edition opens with: those this tab showed last, or those that came with the page if newer. */
+function openingStories(initialData) {
+  const held = { ...remembered('editions') };
+  if (initialData && !(held.geopolitics?.generatedAt >= initialData.generatedAt)) held.geopolitics = initialData;
+  return held;
+}
+
 export default function Dashboard({ initialData = null }) {
-  const [edition, setEdition] = useState('geopolitics');
-  // The page is rendered on the server with the geopolitics brief already in it.
-  const [data, setData] = useState(initialData);
-  const [loading, setLoading] = useState(!initialData);
-  const [now, setNow] = useState(initialData?.generatedAt || 0);
-  const seeded = useRef(Boolean(initialData));
+  const held = useRef(null); // last good reply per edition
+  held.current ??= openingStories(initialData);
+  // The server renders the geopolitics brief; coming back from a story, it is the edition that was open.
+  const [edition, setEdition] = useState(() => remembered('edition') || 'geopolitics');
+  const [data, setData] = useState(held.current[edition] || null);
+  const [loading, setLoading] = useState(!data && edition !== 'markets');
+  const [clock, setClock] = useState({ now: data?.generatedAt || 0, live: false });
+  const now = clock.now;
   const [refreshing, setRefreshing] = useState(false);
   const [flipping, setFlipping] = useState(false);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(null); // nothing to show for this edition
+  const [note, setNote] = useState(null); // stories are on screen, but the last refresh failed
+  const request = useRef(0);
   const tilt = useTilt(4);
   const leadTilt = useTilt(2.5);
   const [weights, setWeights] = useState(DEFAULT_WEIGHTS);
@@ -415,25 +421,50 @@ export default function Dashboard({ initialData = null }) {
   };
 
   const load = useCallback(async (ed, force = false) => {
+    const mine = ++request.current; // a slow reply for an edition the reader has left is ignored
     if (ed === 'markets') {
-      setData(null);
       setLoading(false);
       setRefreshing(false);
       return;
     }
-    setError(null);
+    let fresh = null;
+    let message = null;
     try {
-      const url = `/api/news?edition=${ed}${force ? '&refresh=1' : ''}`;
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`API ${res.status}`);
-      const json = await res.json();
-      setData(json);
+      fresh = await getJson(`/api/news?edition=${ed}${force ? '&refresh=1' : ''}`);
+      if (!Array.isArray(fresh.articles)) fresh = null;
     } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
+      message = err.message;
     }
+    if (mine !== request.current) return;
+    if (fresh?.articles.length) {
+      held.current[ed] = fresh;
+      remember('editions', held.current);
+      setData(fresh);
+      setError(null);
+      setNote(fresh.stale ? 'Some sources are slow to answer. This is the last complete edition.' : null);
+    } else if (held.current[ed]?.articles.length) {
+      // Never swap stories the reader can see for an error or an empty page.
+      setNote(`${message || 'No new stories came back.'} Showing the last edition loaded.`);
+    } else if (fresh) {
+      setData(fresh);
+      setError(null);
+    } else {
+      setError(message || 'The newswire can’t be reached right now.');
+    }
+    setLoading(false);
+    setRefreshing(false);
+  }, []);
+
+  /** Open an edition with what was last loaded for it, so switching back is instant. */
+  const show = useCallback((ed) => {
+    const kept = held.current[ed] || null;
+    rememberChoice('edition', ed);
+    setEdition(ed);
+    setData(kept);
+    setLoading(!kept && ed !== 'markets');
+    setRefreshing(false);
+    setError(null);
+    setNote(null);
   }, []);
 
   const forceRefresh = useCallback(() => {
@@ -443,18 +474,23 @@ export default function Dashboard({ initialData = null }) {
   }, [refreshing, loading, load, edition]);
 
   useEffect(() => {
-    setNow(Date.now());
-    const id = setInterval(() => setNow(Date.now()), 60 * 1000);
+    const tick = () => setClock({ now: Date.now(), live: true });
+    tick();
+    const id = setInterval(tick, 60 * 1000);
     return () => clearInterval(id);
   }, []);
 
   // Landing from an alert (/?edition=finance&from=alert&aid=..&ask=..): open the
   // right edition, hand the question to the chat (prefilled, never auto-sent),
-  // mark the alert read and tidy the URL.
+  // mark the alert read and tidy the URL. After a reload: the edition being read.
   useEffect(() => {
     const landing = parseLanding(window.location.search);
-    if (!landing) return;
-    if (landing.edition === 'finance') setEdition('finance');
+    if (!landing) {
+      const last = remembered('edition') ? null : lastChoice('edition', Object.keys(EDITION_LABELS));
+      if (last) show(last);
+      return;
+    }
+    if (landing.edition) show(landing.edition);
     if (landing.aid) markAlertRead(landing.aid);
     if (landing.ask) {
       const detail = { question: landing.ask, edition: landing.edition || 'geopolitics', at: Date.now() };
@@ -462,33 +498,37 @@ export default function Dashboard({ initialData = null }) {
       window.dispatchEvent(new CustomEvent('meridian:ask', { detail }));
     }
     window.history.replaceState(window.history.state, '', window.location.pathname + window.location.hash);
-  }, []);
+  }, [show]);
 
   useEffect(() => {
-    if (seeded.current && edition === 'geopolitics') {
-      // First paint came with the page. Only refresh quietly if it is old.
-      seeded.current = false;
-      if (Date.now() - (initialData?.generatedAt || 0) > 2 * 60 * 1000) load(edition);
-    } else {
-      seeded.current = false;
-      setLoading(true);
+    // Stories ranked in the last two minutes are the newest there are; older ones
+    // stay on screen while newer ones load. (abs: a reader's clock can be wrong.)
+    if (!(Math.abs(Date.now() - held.current[edition]?.generatedAt) < 2 * 60 * 1000)) load(edition);
+    // Refresh while the page is being looked at, and on return to it after a while away.
+    let last = Date.now();
+    const refresh = () => {
+      if (document.visibilityState !== 'visible' || Date.now() - last < REFRESH_MS - 1000) return;
+      last = Date.now();
       load(edition);
-    }
-    const id = setInterval(() => load(edition), REFRESH_MS);
-    return () => clearInterval(id);
-  }, [edition, load, initialData]);
+    };
+    const id = setInterval(refresh, REFRESH_MS);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [edition, load]);
 
   const switchEdition = (ed) => {
     if (ed === edition || flipping) return;
     setFlipping(true);
     setTimeout(() => {
-      setEdition(ed);
-      setLoading(true);
+      show(ed);
       setFlipping(false);
     }, 380);
   };
 
-  const rawArticles = data?.articles ?? [];
+  const rawArticles = data?.articles ?? NO_ARTICLES;
   const ranked = useMemo(
     () => rankArticles(rawArticles, weights, { terms }),
     [rawArticles, weights, terms]
@@ -510,11 +550,11 @@ export default function Dashboard({ initialData = null }) {
   const tierThresholds = computeTierThresholds(articles);
 
   return (
-    <NowContext.Provider value={now}>
+    <NowContext.Provider value={clock}>
     <div data-edition={edition}>
       <div className="shell">
         <div className="topbar">
-          <span suppressHydrationWarning>{todayLine()}</span>
+          <Today />
           <nav className="intel-nav" aria-label="Meridian sections">
             <Link href="/briefing" prefetch={false}>Your Briefing</Link>
             <Link href="/search" prefetch={false}>Search</Link>
@@ -554,7 +594,11 @@ export default function Dashboard({ initialData = null }) {
           </p>
         </header>
 
-        {edition !== 'markets' && <WhatChangedStrip />}
+        {edition !== 'markets' && (
+          <Guard name="what-changed">
+            <WhatChangedStrip />
+          </Guard>
+        )}
 
         {edition !== 'markets' && tickerItems.length > 0 && (
           <div className="ticker">
@@ -626,6 +670,12 @@ export default function Dashboard({ initialData = null }) {
           />
         )}
 
+        {note && !loading && edition !== 'markets' && (
+          <p className="meta wire-note" role="status">
+            {note}
+          </p>
+        )}
+
         <div className="stage">
           <div className={`stage-inner${flipping ? ' flipping' : ''}`}>
             {edition === 'markets' ? (
@@ -637,7 +687,17 @@ export default function Dashboard({ initialData = null }) {
               </div>
             ) : error ? (
               <div className="state-box">
-                The wire is unreachable ({error}). It will retry automatically.
+                <p>{error}</p>
+                <button
+                  type="button"
+                  className="refresh-btn"
+                  onClick={() => {
+                    setLoading(true);
+                    load(edition);
+                  }}
+                >
+                  Try again
+                </button>
               </div>
             ) : articles.length === 0 ? (
               <div className="state-box">

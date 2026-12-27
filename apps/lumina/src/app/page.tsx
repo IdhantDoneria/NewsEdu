@@ -12,7 +12,7 @@ const principles = [
   },
   {
     title: "Yours, locally",
-    body: "Everything lives on your device first. No account required to begin; sync arrives when you ask for it.",
+    body: "Everything lives in this browser. No account, no server, nothing sent anywhere.",
   },
 ];
 
