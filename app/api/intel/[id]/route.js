@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { api, newsUnavailable, storyGone } from '@/lib/api.mjs';
 import { findClusterById, clusterSummary, isGone } from '@/lib/ingest';
 import { getIntelForCluster, buildFallbackIntel, needsAnalysis } from '@/lib/intelligence/extract.mjs';
-import { compareSources, peekFraming } from '@/lib/intelligence/compare.mjs';
+import { compareSources, findFraming } from '@/lib/intelligence/compare.mjs';
 import { clusterVersion } from '@/lib/intelligence/cluster.mjs';
 import { hasAnyModel } from '@/lib/intelligence/llm.mjs';
 import { chargeAnalysis } from '@/lib/intelligence/scope.mjs';
@@ -33,7 +33,7 @@ export const GET = api('intel', { limit: 240 }, async (request, { params }) => {
   if (!cluster) return isGone(id) ? storyGone() : newsUnavailable();
 
   const version = clusterVersion(cluster);
-  const stored = await getIntelForCluster(cluster, { allowGenerate: false });
+  const [stored, framing] = await Promise.all([getIntelForCluster(cluster, { allowGenerate: false }), findFraming(cluster)]);
   // An AI analysis is still to come unless the stored one is current and AI-made.
   const pending = fast && hasAnyModel() && !(stored && stored.version === version && stored.mode === 'ai');
   let record = stored;
@@ -48,7 +48,6 @@ export const GET = api('intel', { limit: 240 }, async (request, { params }) => {
     intel: buildFallbackIntel(cluster),
   };
 
-  const framing = peekFraming(cluster);
   const comparison = compareSources(cluster);
 
   return NextResponse.json({

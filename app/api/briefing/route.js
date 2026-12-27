@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { api, newsUnavailable } from '@/lib/api.mjs';
 import { getEditionClusters } from '@/lib/ingest';
-import { getIntelForCluster, buildFallbackIntel } from '@/lib/intelligence/extract.mjs';
+import { getIntelForCluster, buildFallbackIntel, warmIntel } from '@/lib/intelligence/extract.mjs';
 import { clusterVersion } from '@/lib/intelligence/cluster.mjs';
 import { keepAlive } from '@/lib/keepalive.mjs';
 import { composeBriefing } from '@/lib/intelligence/briefing.mjs';
@@ -18,6 +18,7 @@ const MAX_INTERESTS = 18;
 const MAX_SHOWN = 80; // 48 h of briefed ids; the client prunes, this bounds a hostile payload
 // Cap on background intelligence generation per briefing request (AI cost bound).
 const INTEL_BUDGET = 6;
+const LOOK_UP = 24; // stories whose analysis is looked for on other servers
 const WARM_EVERY_MS = 60_000;
 let lastWarm = 0;
 
@@ -72,15 +73,13 @@ export const POST = api('briefing', { limit: 30 }, async (request) => {
   // in the background, bounded, so the next briefing and story views have them.
   const intelByCluster = new Map();
   const followedIds = new Set(profile.follows.map((f) => f.clusterId));
-  const priority = [...clusters]
+  const likely = [...clusters]
     .sort((a, b) => (followedIds.has(b.id) ? 1 : 0) - (followedIds.has(a.id) ? 1 : 0) || b.score - a.score)
-    .slice(0, INTEL_BUDGET);
+    .slice(0, LOOK_UP);
 
-  const toWarm = [];
   await Promise.all(
     clusters.map(async (c) => {
-      const stored = await getIntelForCluster(c, { allowGenerate: false });
-      const fresh = stored && stored.version === clusterVersion(c) && stored.mode === 'ai';
+      const stored = await getIntelForCluster(c, { allowGenerate: false, lookUp: likely.includes(c) });
       if (stored) {
         intelByCluster.set(c.id, stored);
       } else {
@@ -92,12 +91,11 @@ export const POST = api('briefing', { limit: 30 }, async (request) => {
           intel: buildFallbackIntel(c),
         });
       }
-      if (!fresh && priority.includes(c)) toWarm.push(c);
     })
   );
-  if (toWarm.length && now - lastWarm > WARM_EVERY_MS) {
+  if (now - lastWarm > WARM_EVERY_MS) {
     lastWarm = now;
-    keepAlive(Promise.allSettled(toWarm.map((c) => getIntelForCluster(c))));
+    keepAlive(warmIntel(likely.slice(0, INTEL_BUDGET), { limit: INTEL_BUDGET, budgetMs: 35_000 }).catch(() => {}));
   }
 
   const briefing = composeBriefing(clusters, intelByCluster, profile, { now });

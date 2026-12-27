@@ -4,7 +4,9 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 
+import nextConfig from '../next.config.mjs';
 import { decodeEntities, firstImageSrc, plainText, stripTags } from '../lib/markup.mjs';
 import { readCapped } from '../lib/readcapped.mjs';
 import { fetchFeed } from '../lib/rss.js';
@@ -154,4 +156,13 @@ test('fields: a wrong type becomes an empty value', () => {
   assert.deepEqual([asNumber('12'), asNumber('x', 7), asNumber(Infinity, 7), asNumber([5], 7)], [12, 7, 7, 7]);
   assert.deepEqual(asTextList(['a', null, {}, 5, ''], { max: 5 }), ['a', '5']);
   assert.deepEqual(asTextList('abc'), []);
+});
+
+test('addresses: one that cannot be decoded leads to "no such story", real ones are left alone', async () => {
+  const { getPathMatch } = createRequire(import.meta.url)('next/dist/shared/lib/router/utils/path-match');
+  const rules = (await nextConfig.redirects()).map((r) => ({ ...r, match: getPathMatch(r.source) }));
+  const target = (path) => rules.find((r) => r.match(path))?.destination;
+  for (const bad of ['%ff', '%', '%E0%A4%A', 'c1gek0xj%ff', '%ff/more']) assert.equal(target(`/story/${bad}`), '/story/unknown', bad);
+  for (const bad of ['%ff', '%ff/ask', '%ff/framing']) assert.equal(target(`/api/intel/${bad}`), '/api/intel/unknown', bad);
+  for (const ok of ['/story/c1gek0xj', '/story/unknown', '/api/intel', '/api/intel/c1gek0xj/ask', '/briefing', '/']) assert.equal(target(ok), undefined, ok);
 });

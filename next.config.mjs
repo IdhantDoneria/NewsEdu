@@ -23,6 +23,15 @@ const nextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   turbopack: { root: import.meta.dirname }, // apps/lumina has its own lockfile
+  // An address whose escapes cannot be decoded (/story/%ff) would end in a bare
+  // error 500. No story id has a % in it, so these get the usual "no such story".
+  async redirects() {
+    return ['/story', '/api/intel'].map((base) => ({
+      source: `${base}/:id(.*%.*)`,
+      destination: `${base}/unknown`,
+      permanent: false,
+    }));
+  },
   async headers() {
     return [
       {
