@@ -5,10 +5,10 @@
   --color-parchment: #f3efe6;
   --color-ink: #1a1816;
   --color-graphite: #2b2825;
-  --color-stone: #6e675e;
-  --color-mist: #a39b8f;
+  --color-stone: #57514a;
+  --color-mist: #716a60;
   --color-hairline: #e6e0d4;
-  --color-gold: #b08d4f;
+  --color-gold: #80622a;
   --color-gold-bright: #d4af6e;
 
   --font-display: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia,
@@ -37,8 +37,8 @@
   --bg-raised: #1c1916;
   --bg-sunken: #0f0d0b;
   --fg: #ece7dd;
-  --fg-muted: #a39b8f;
-  --fg-faint: #6e675e;
+  --fg-muted: #b3ab9f;
+  --fg-faint: #928a7e;
   --line: #2b2825;
   --accent: #d4af6e;
   --accent-bright: #e7c98e;
@@ -51,6 +51,7 @@ html {
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  overflow-wrap: anywhere;
 }
 
 ::selection {
@@ -72,13 +73,34 @@ html {
   animation: rise 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+/* Small controls: shown on hover, on keyboard focus, and always on touch screens. */
+.reveal {
+  opacity: 0;
+  transition: opacity 0.15s, color 0.15s;
+}
+.group:hover .reveal,
+.reveal:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .reveal {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-rise {
+    animation: none;
+  }
+}
+
 /* code block syntax tokens */
-.tok-k { color: #8e5bb5; }
-.tok-s { color: #3a7d4f; }
+.tok-k { color: #8450ad; }
+.tok-s { color: #33714a; }
 .tok-c { color: var(--fg-faint); font-style: italic; }
-.tok-n { color: #b06030; }
-.tok-f { color: #2d6a9f; }
-.tok-a { color: #b08d4f; }
+.tok-n { color: #a3552a; }
+.tok-f { color: #2a6599; }
+.tok-a { color: #80622a; }
 
 .dark .tok-k { color: #c79bf0; }
 .dark .tok-s { color: #8fd6a4; }

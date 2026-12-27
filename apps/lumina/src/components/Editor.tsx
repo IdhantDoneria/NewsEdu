@@ -21,19 +21,87 @@ interface SlashItem {
 }
 
 const SLASH_ITEMS: SlashItem[] = [
-  { label: "Text", hint: "Plain paragraph", keywords: "text paragraph plain", type: "paragraph" },
-  { label: "Heading 1", hint: "Large section heading", keywords: "heading h1 title", type: "h1" },
-  { label: "Heading 2", hint: "Medium section heading", keywords: "heading h2 subtitle", type: "h2" },
-  { label: "Heading 3", hint: "Small section heading", keywords: "heading h3", type: "h3" },
-  { label: "Bulleted list", hint: "Simple bullet points", keywords: "bullet list ul", type: "bulleted" },
-  { label: "Numbered list", hint: "An ordered list", keywords: "number ordered list ol", type: "numbered" },
-  { label: "To-do", hint: "Track tasks with a checkbox", keywords: "todo task check checkbox", type: "todo" },
-  { label: "Toggle", hint: "Collapsible details", keywords: "toggle collapse details", type: "toggle", extra: { collapsed: false } },
-  { label: "Callout", hint: "Make it stand out", keywords: "callout note highlight", type: "callout" },
-  { label: "Quote", hint: "Set apart a citation", keywords: "quote blockquote citation", type: "quote" },
-  { label: "Code", hint: "Snippet with highlighting", keywords: "code snippet programming", type: "code", extra: { language: "javascript" } },
-  { label: "Divider", hint: "A thin horizontal rule", keywords: "divider rule hr separator line", type: "divider" },
-  { label: "Image", hint: "Embed an image by URL", keywords: "image picture photo embed", type: "image", extra: { url: "" } },
+  {
+    label: "Text",
+    hint: "Plain paragraph",
+    keywords: "text paragraph plain",
+    type: "paragraph",
+  },
+  {
+    label: "Heading 1",
+    hint: "Large section heading",
+    keywords: "heading h1 title",
+    type: "h1",
+  },
+  {
+    label: "Heading 2",
+    hint: "Medium section heading",
+    keywords: "heading h2 subtitle",
+    type: "h2",
+  },
+  {
+    label: "Heading 3",
+    hint: "Small section heading",
+    keywords: "heading h3",
+    type: "h3",
+  },
+  {
+    label: "Bulleted list",
+    hint: "Simple bullet points",
+    keywords: "bullet list ul",
+    type: "bulleted",
+  },
+  {
+    label: "Numbered list",
+    hint: "An ordered list",
+    keywords: "number ordered list ol",
+    type: "numbered",
+  },
+  {
+    label: "To-do",
+    hint: "Track tasks with a checkbox",
+    keywords: "todo task check checkbox",
+    type: "todo",
+  },
+  {
+    label: "Toggle",
+    hint: "Collapsible details",
+    keywords: "toggle collapse details",
+    type: "toggle",
+    extra: { collapsed: false },
+  },
+  {
+    label: "Callout",
+    hint: "Make it stand out",
+    keywords: "callout note highlight",
+    type: "callout",
+  },
+  {
+    label: "Quote",
+    hint: "Set apart a citation",
+    keywords: "quote blockquote citation",
+    type: "quote",
+  },
+  {
+    label: "Code",
+    hint: "Snippet with highlighting",
+    keywords: "code snippet programming",
+    type: "code",
+    extra: { language: "javascript" },
+  },
+  {
+    label: "Divider",
+    hint: "A thin horizontal rule",
+    keywords: "divider rule hr separator line",
+    type: "divider",
+  },
+  {
+    label: "Image",
+    hint: "Embed an image by URL",
+    keywords: "image picture photo embed",
+    type: "image",
+    extra: { url: "" },
+  },
 ];
 
 // Markdown prefixes typed at the start of a block convert its type.
@@ -92,16 +160,20 @@ export default function Editor({ page }: { page: Page }) {
     pendingFocus.current = null;
   }, [blocks]);
 
-  const commit = (next: Block[], focus?: FocusRequest) => {
+  const commit = (next: Block[], focus?: FocusRequest, undoLabel?: string) => {
     if (focus) pendingFocus.current = focus;
-    setBlocks(page.id, next);
+    setBlocks(page.id, next, undoLabel);
   };
 
   const update = (id: string, patch: Partial<Block>) => {
     commit(blocks.map((b) => (b.id === id ? { ...b, ...patch } : b)));
   };
 
-  const convertTo = (index: number, type: BlockType, extra: Partial<Block> = {}) => {
+  const convertTo = (
+    index: number,
+    type: BlockType,
+    extra: Partial<Block> = {},
+  ) => {
     const block = blocks[index];
     if (type === "divider") {
       // a divider is not editable — drop a fresh paragraph in after it
@@ -154,7 +226,8 @@ export default function Editor({ page }: { page: Page }) {
     convertTo(index, item.type, item.extra ?? {});
   };
 
-  const splitAt = (index: number, caret: number) => {
+  /** Enter: break the block at the caret; selected text (start to end) is replaced */
+  const splitAt = (index: number, start: number, end: number) => {
     const block = blocks[index];
     // Enter on an empty list item exits the list instead of continuing it.
     if (LIST_TYPES.includes(block.type) && block.text.length === 0) {
@@ -164,8 +237,8 @@ export default function Editor({ page }: { page: Page }) {
       );
       return;
     }
-    const before = block.text.slice(0, caret);
-    const after = block.text.slice(caret);
+    const before = block.text.slice(0, start);
+    const after = block.text.slice(end);
     const nextType: BlockType = LIST_TYPES.includes(block.type)
       ? block.type
       : "paragraph";
@@ -179,10 +252,15 @@ export default function Editor({ page }: { page: Page }) {
 
   const mergeIntoPrevious = (index: number) => {
     const block = blocks[index];
+    // an image has its own Remove button: a caption key press must not cost the picture
+    if (block.type === "image" && block.url) return;
     // first demote non-paragraph blocks instead of deleting them
     if (block.type !== "paragraph") {
+      const { body, ...rest } = block;
+      const demoted: Block[] = [{ ...rest, type: "paragraph" }];
+      if (body) demoted.push(makeBlock("paragraph", body)); // a toggle's details stay visible
       commit(
-        blocks.map((b, i) => (i === index ? { ...b, type: "paragraph" } : b)),
+        blocks.flatMap((b, i) => (i === index ? demoted : [b])),
         { id: block.id, pos: 0 },
       );
       return;
@@ -210,13 +288,11 @@ export default function Editor({ page }: { page: Page }) {
 
   const removeBlock = (index: number) => {
     const next = blocks.filter((_, i) => i !== index);
-    if (next.length === 0) {
-      const fresh = makeBlock();
-      commit([fresh], { id: fresh.id, pos: 0 });
-      return;
-    }
+    if (next.length === 0) next.push(makeBlock());
     const neighbor = next[Math.max(0, index - 1)];
-    commit(next, { id: neighbor.id, pos: 0 });
+    const { type } = blocks[index];
+    const label = `${type === "code" ? "Code block" : type === "image" ? "Image" : "Divider"} deleted`;
+    commit(next, { id: neighbor.id, pos: 0 }, label);
   };
 
   // walk past blocks that have no focusable text area (e.g. dividers)
@@ -271,7 +347,7 @@ export default function Editor({ page }: { page: Page }) {
               }}
               onBlur={() => setFocusedId((f) => (f === block.id ? null : f))}
               onText={(value, caret) => handleText(i, value, caret)}
-              onEnter={(caret) => splitAt(i, caret)}
+              onEnter={(start, end) => splitAt(i, start, end)}
               onBackspaceAtStart={() => mergeIntoPrevious(i)}
               onArrow={(dir) =>
                 focusNeighbor(i, dir, dir === -1 ? "end" : "start")

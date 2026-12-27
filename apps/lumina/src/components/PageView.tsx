@@ -13,7 +13,7 @@ export default function PageView({ page }: { page: Page }) {
 
   return (
     <article
-      className="animate-rise mx-auto max-w-2xl px-8 py-12"
+      className="animate-rise mx-auto max-w-2xl px-5 py-8 sm:px-8 sm:py-12"
       style={{ animationDuration: "0.35s" }}
     >
       <nav

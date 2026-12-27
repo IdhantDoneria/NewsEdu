@@ -63,12 +63,15 @@ export default function CommandPalette({
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (open) {
-      setQuery("");
-      setSelected(0);
-      // focus after the panel mounts
-      requestAnimationFrame(() => inputRef.current?.focus());
-    }
+    if (!open) return;
+    const before = document.activeElement;
+    setQuery("");
+    setSelected(0);
+    // focus after the panel mounts
+    requestAnimationFrame(() => inputRef.current?.focus());
+    return () => {
+      if (before instanceof HTMLElement && before.isConnected) before.focus();
+    };
   }, [open]);
 
   if (!open) return null;
@@ -86,6 +89,7 @@ export default function CommandPalette({
     >
       <div
         role="dialog"
+        aria-modal="true"
         aria-label="Search pages"
         onMouseDown={(e) => e.stopPropagation()}
         className="animate-rise w-full max-w-lg overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--bg-raised)] shadow-[var(--shadow-soft)]"
@@ -94,12 +98,14 @@ export default function CommandPalette({
         <input
           ref={inputRef}
           value={query}
+          aria-label="Search pages and content"
           placeholder="Search pages and content…"
           onChange={(e) => {
             setQuery(e.target.value);
             setSelected(0);
           }}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return; // Enter picks a word in Hindi, Japanese, Chinese input
             if (e.key === "Escape") onClose();
             else if (e.key === "ArrowDown") {
               e.preventDefault();
@@ -111,7 +117,7 @@ export default function CommandPalette({
               pick(results[selected]);
             }
           }}
-          className="w-full border-b border-[var(--line)] bg-transparent px-5 py-4 text-[15px] outline-none placeholder:text-[var(--fg-faint)]"
+          className="w-full border-b border-[var(--line)] bg-transparent px-5 py-4 text-[15px] pointer-coarse:text-base outline-none placeholder:text-[var(--fg-faint)]"
         />
         <div className="max-h-80 overflow-y-auto py-1.5">
           {results.length === 0 && (
@@ -129,9 +135,7 @@ export default function CommandPalette({
               }}
               onMouseEnter={() => setSelected(idx)}
               className={`flex w-full items-center gap-3 px-5 py-2.5 text-left transition-colors ${
-                idx === selected
-                  ? "bg-[var(--bg-sunken)]"
-                  : ""
+                idx === selected ? "bg-[var(--bg-sunken)]" : ""
               }`}
             >
               <span className="w-5 shrink-0 text-center">{r.page.icon}</span>

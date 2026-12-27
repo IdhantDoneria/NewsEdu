@@ -5,24 +5,33 @@ import {
   DatabaseProperty,
   DatabaseRow,
   Page,
+  PROPERTY_TYPES,
   PropertyType,
   uid,
 } from "@/lib/model";
 import { updatePage } from "@/lib/store";
 
-const PROPERTY_TYPES: PropertyType[] = ["text", "select", "date", "checkbox"];
-
 export default function DatabaseView({ page }: { page: Page }) {
   const db: Database = page.database ?? { properties: [], rows: [] };
 
-  const commit = (next: Database) => updatePage(page.id, { database: next });
+  const commit = (next: Database, undoLabel?: string) =>
+    updatePage(page.id, { database: next }, undoLabel);
+
+  /** `select` cells suggest the values already in use */
+  const optionsOf = (prop: DatabaseProperty) => [
+    ...new Set(db.rows.map((r) => r.values[prop.id]).filter(Boolean)),
+  ];
 
   const addProperty = () =>
     commit({
       ...db,
       properties: [
         ...db.properties,
-        { id: uid(), name: `Property ${db.properties.length + 1}`, type: "text" },
+        {
+          id: uid(),
+          name: `Property ${db.properties.length + 1}`,
+          type: "text",
+        },
       ],
     });
 
@@ -34,40 +43,39 @@ export default function DatabaseView({ page }: { page: Page }) {
       ),
     });
 
-  const deleteProperty = (id: string) =>
-    commit({
-      ...db,
-      properties: db.properties.filter((p) => p.id !== id),
-      rows: db.rows.map((r) => {
-        const values = { ...r.values };
-        delete values[id];
-        return { ...r, values };
-      }),
-    });
+  const deleteProperty = ({ id, name }: DatabaseProperty) =>
+    commit(
+      {
+        ...db,
+        properties: db.properties.filter((p) => p.id !== id),
+        rows: db.rows.map((r) => {
+          const values = { ...r.values };
+          delete values[id];
+          return { ...r, values };
+        }),
+      },
+      `Property “${name}” deleted`,
+    );
 
   const addRow = () =>
     commit({ ...db, rows: [...db.rows, { id: uid(), values: {} }] });
 
   const deleteRow = (id: string) =>
-    commit({ ...db, rows: db.rows.filter((r) => r.id !== id) });
+    commit({ ...db, rows: db.rows.filter((r) => r.id !== id) }, "Row deleted");
 
-  const setCell = (row: DatabaseRow, prop: DatabaseProperty, value: string) => {
-    const rows = db.rows.map((r) =>
-      r.id === row.id ? { ...r, values: { ...r.values, [prop.id]: value } } : r,
-    );
-    // remember new select options so they show up in other rows
-    let properties = db.properties;
-    if (prop.type === "select" && value && !(prop.options ?? []).includes(value)) {
-      properties = properties.map((p) =>
-        p.id === prop.id ? { ...p, options: [...(p.options ?? []), value] } : p,
-      );
-    }
-    commit({ ...db, rows, properties });
-  };
+  const setCell = (row: DatabaseRow, prop: DatabaseProperty, value: string) =>
+    commit({
+      ...db,
+      rows: db.rows.map((r) =>
+        r.id === row.id
+          ? { ...r, values: { ...r.values, [prop.id]: value } }
+          : r,
+      ),
+    });
 
   return (
     <div className="mt-2 overflow-x-auto">
-      <table className="w-full border-collapse text-sm">
+      <table className="w-full border-collapse text-sm pointer-coarse:text-base">
         <thead>
           <tr>
             {db.properties.map((prop) => (
@@ -82,7 +90,7 @@ export default function DatabaseView({ page }: { page: Page }) {
                     onChange={(e) =>
                       updateProperty(prop.id, { name: e.target.value })
                     }
-                    className="w-full min-w-0 bg-transparent text-xs font-medium tracking-wide text-[var(--fg-muted)] uppercase outline-none"
+                    className="w-full min-w-0 bg-transparent text-xs pointer-coarse:text-base font-medium tracking-wide text-[var(--fg-muted)] uppercase outline-none"
                   />
                   <select
                     value={prop.type}
@@ -92,7 +100,7 @@ export default function DatabaseView({ page }: { page: Page }) {
                         type: e.target.value as PropertyType,
                       })
                     }
-                    className="bg-transparent text-[10px] text-[var(--fg-faint)] outline-none"
+                    className="bg-transparent text-[10px] pointer-coarse:text-base text-[var(--fg-faint)] outline-none"
                   >
                     {PROPERTY_TYPES.map((t) => (
                       <option key={t} value={t}>
@@ -103,11 +111,18 @@ export default function DatabaseView({ page }: { page: Page }) {
                   <button
                     type="button"
                     aria-label={`Delete property ${prop.name}`}
-                    onClick={() => deleteProperty(prop.id)}
-                    className="hidden text-xs text-[var(--fg-faint)] group-hover:block hover:text-red-400"
+                    onClick={() => deleteProperty(prop)}
+                    className="reveal text-xs text-[var(--fg-faint)] hover:text-red-500"
                   >
                     ×
                   </button>
+                  {prop.type === "select" && (
+                    <datalist id={`opts-${prop.id}`}>
+                      {optionsOf(prop).map((o) => (
+                        <option key={o} value={o} />
+                      ))}
+                    </datalist>
+                  )}
                 </div>
               </th>
             ))}
@@ -128,6 +143,7 @@ export default function DatabaseView({ page }: { page: Page }) {
             <tr key={row.id} className="group">
               {db.properties.map((prop) => {
                 const value = row.values[prop.id] ?? "";
+                const label = prop.name || "Value";
                 return (
                   <td
                     key={prop.id}
@@ -136,6 +152,7 @@ export default function DatabaseView({ page }: { page: Page }) {
                     {prop.type === "checkbox" ? (
                       <input
                         type="checkbox"
+                        aria-label={label}
                         checked={value === "true"}
                         onChange={(e) =>
                           setCell(row, prop, e.target.checked ? "true" : "")
@@ -145,28 +162,24 @@ export default function DatabaseView({ page }: { page: Page }) {
                     ) : prop.type === "date" ? (
                       <input
                         type="date"
+                        aria-label={label}
                         value={value}
                         onChange={(e) => setCell(row, prop, e.target.value)}
                         className="bg-transparent outline-none"
                       />
                     ) : prop.type === "select" ? (
-                      <>
-                        <input
-                          value={value}
-                          list={`opts-${prop.id}`}
-                          placeholder="—"
-                          onChange={(e) => setCell(row, prop, e.target.value)}
-                          className="w-full bg-transparent outline-none placeholder:text-[var(--fg-faint)]"
-                        />
-                        <datalist id={`opts-${prop.id}`}>
-                          {(prop.options ?? []).map((o) => (
-                            <option key={o} value={o} />
-                          ))}
-                        </datalist>
-                      </>
+                      <input
+                        value={value}
+                        aria-label={label}
+                        list={`opts-${prop.id}`}
+                        placeholder="—"
+                        onChange={(e) => setCell(row, prop, e.target.value)}
+                        className="w-full bg-transparent outline-none placeholder:text-[var(--fg-faint)]"
+                      />
                     ) : (
                       <input
                         value={value}
+                        aria-label={label}
                         placeholder="—"
                         onChange={(e) => setCell(row, prop, e.target.value)}
                         className="w-full bg-transparent outline-none placeholder:text-[var(--fg-faint)]"
@@ -180,7 +193,7 @@ export default function DatabaseView({ page }: { page: Page }) {
                   type="button"
                   aria-label="Delete row"
                   onClick={() => deleteRow(row.id)}
-                  className="hidden text-xs text-[var(--fg-faint)] group-hover:inline hover:text-red-400"
+                  className="reveal text-xs text-[var(--fg-faint)] hover:text-red-500"
                 >
                   ×
                 </button>
