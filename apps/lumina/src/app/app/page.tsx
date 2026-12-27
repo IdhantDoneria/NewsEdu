@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import StuckNote from "@/components/StuckNote";
 import Workspace from "@/components/Workspace";
 
 export const metadata: Metadata = {
@@ -6,5 +7,10 @@ export const metadata: Metadata = {
 };
 
 export default function AppPage() {
-  return <Workspace />;
+  return (
+    <>
+      <Workspace />
+      <StuckNote />
+    </>
+  );
 }
