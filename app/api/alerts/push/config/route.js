@@ -8,5 +8,5 @@ export const dynamic = 'force-dynamic';
 export const GET = pushRoute('alerts-push-config', { limit: 120 }, async () => {
   const r = await pushVapidPublic();
   if (!r.ok) return json({ error: r.error || 'push-not-ready' }, r.status || 503);
-  return json({ available: true, publicKey: r.publicKey }, 200, { 'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600' });
+  return json({ available: true, publicKey: r.publicKey }, 200, { 'Cache-Control': 's-maxage=300, stale-while-revalidate=600' });
 });

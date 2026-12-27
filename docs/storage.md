@@ -34,7 +34,7 @@ Optional: `TELEMETRY_TOKEN` (any long random string) enables the admin summary a
 | `telemetry:events` | recent events: `chat`, `intel`, `feedback` (see below); per instance unless on Redis | 1000 newest, 30 days |
 | `brief:<edition>` | the last good news set: a cold server opens instantly, and if every source fails readers keep these stories (marked as not up to date) instead of an empty page | 24 h |
 | `dropped:<edition>` | stories that left the ranking but are under 72 hours old, filed in batches of 16 or more (the latest 32 also travel inside `brief:<edition>`), so shared links, followed stories, alerts and the quiz still open them; read only when a story is not in the edition | 72 h |
-| `intel:<story>`, `framing:<story>` | the AI analysis of a story and the comparison of how outlets framed it, for the set of articles it was written from: written once for all readers, not once per server | 72 h |
+| `intel:<story>`, `framing:<story>` | the AI analysis of a story and the comparison of how outlets framed it, for the set of articles it was written from: written once for all readers, not once per server. A server without one looks for it at most every 10 minutes, or every minute before it would ask a model | 72 h |
 | `push:subs:<n>`, `push:sent:<n>` | push subscriptions with preferences; what each got in the last 24 h | until removed |
 | `push:vapid`, `push:run` | the site's push key pair; the last dispatch run | until replaced |
 | `budget:chat:*`, `budget:web:*`, `budget:analysis:*`, `scope:strike:*` | daily budgets and off-topic strikes, per reader (by network address) | 25 h / 2 h |

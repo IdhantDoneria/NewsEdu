@@ -6,7 +6,7 @@ import { recordEvent } from '@/lib/telemetry.mjs';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const CACHE = 'public, s-maxage=60, stale-while-revalidate=120';
+const CACHE = 's-maxage=60, stale-while-revalidate=120';
 
 /**
  * GET /api/alerts -> { generatedAt, alerts: Alert[], push: { available, publicKey? } }
@@ -23,6 +23,6 @@ export const GET = api('alerts', { limit: 60 }, async () => {
     return NextResponse.json(feed, { headers: { 'Cache-Control': CACHE } });
   } catch {
     recordEvent('alerts', { count: 0, critical: 0, breaking: 0, notable: 0, ms: Date.now() - t0, failed: true });
-    return NextResponse.json({ generatedAt: Date.now(), alerts: [], push: { available: false } }, { headers: { 'Cache-Control': 'public, s-maxage=15' } });
+    return NextResponse.json({ generatedAt: Date.now(), alerts: [], push: { available: false } }, { headers: { 'Cache-Control': 's-maxage=15' } });
   }
 });
