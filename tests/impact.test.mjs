@@ -105,6 +105,12 @@ test('sanitizeAnalysis forces enums, bounds text and drops invented numbers', ()
   assert.equal(out.risks.length, 1);
 });
 
+test('sanitizeAnalysis: last year, this year and the next need no source, other years do', () => {
+  const year = new Date().getUTCFullYear();
+  const watch = [`Rate cuts in ${year + 1}`, `Results for ${year - 1}`, `Oil demand in ${year + 5}`];
+  assert.deepEqual(sanitizeAnalysis({ stance: 'mixed', watch }, SOURCES).watch, watch.slice(0, 2));
+});
+
 test('sanitizeAnalysis returns null for junk and tolerates missing parts', () => {
   assert.equal(sanitizeAnalysis(null, SOURCES), null);
   assert.equal(sanitizeAnalysis('text', SOURCES), null);
