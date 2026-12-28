@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { REFETCH_SCRIPT } from "@/lib/refetch";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -13,6 +14,7 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
+        <script dangerouslySetInnerHTML={{ __html: REFETCH_SCRIPT }} />
         {/* set the theme class before first paint to avoid a flash */}
         <script
           dangerouslySetInnerHTML={{

@@ -163,6 +163,7 @@ export const POST = api('chat', LIMIT, async (request) => {
     pinned,
     impact,
     articles: pool,
+    ownCount: brief.articles.length,
     edition,
     message: body.message,
     history: body.history,

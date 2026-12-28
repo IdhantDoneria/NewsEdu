@@ -313,7 +313,7 @@ function Message({ msg, index, focus, onFocus, onRate, onRegenerate, onSearchWeb
           <p>
             {msg.offerWebSearch.blocked
               ? 'The brief’s sources don’t cover this, and today’s web-search limit is used up.'
-              : 'The brief’s sources don’t fully cover this. Want me to search the web for it?'}
+              : 'Want me to search the web for it?'}
           </p>
           {!msg.offerWebSearch.blocked && (
             <button
