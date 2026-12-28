@@ -5,6 +5,7 @@ import Guard from '@/components/Guard';
 import PwaRegister from '@/components/PwaRegister';
 import StuckNote from '@/components/StuckNote';
 import AlertsProvider from '@/components/alerts/AlertsProvider';
+import { REFETCH_SCRIPT } from '@/lib/client/refetch';
 
 // Self-hosted variable fonts (Latin subset) committed to the repo, so the build
 // makes no network request to Google. Each exposes a CSS variable used in
@@ -47,6 +48,9 @@ export const metadata = {
 export default function RootLayout({ children }) {
   return (
     <html lang="en" data-scroll-behavior="smooth" className={`${playfair.variable} ${sourceSerif.variable} ${inter.variable}`}>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: REFETCH_SCRIPT }} />
+      </head>
       <body>
         <AlertsProvider>
           {children}
